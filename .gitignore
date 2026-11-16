@@ -1,0 +1,16 @@
+# secrets: never commit
+**/secrets.h
+**/.env
+*.pem
+*.key
+
+# build / dependency folders
+.pio/
+build/
+node_modules/
+__pycache__/
+.ipynb_checkpoints/
+
+# editor / OS
+.vscode/
+.DS_Store
