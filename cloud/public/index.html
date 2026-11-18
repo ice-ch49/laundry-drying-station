@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laundry Drying Station</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --ink: #1d2330; --muted: #6b7280; --line: #e3e6eb;
+    --accent: #2f6fde; --good: #1f9d55; --warn: #c27c0e; --bad: #d13b3b; --tint: #eef3fd;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #12151b; --card: #1b1f27; --ink: #e8ebf0; --muted: #9aa3b2; --line: #2a303b;
+            --accent: #6d9cf0; --good: #3fbf78; --warn: #e0a33b; --bad: #ef6b6b; --tint: #1e2a40; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+           padding: 16px 20px; border-bottom: 1px solid var(--line); background: var(--card); }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .tile .label { color: var(--muted); font-size: 12px; }
+  .tile .value { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .sub { color: var(--muted); font-size: 12px; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .ok { background: color-mix(in srgb, var(--good) 15%, transparent); color: var(--good); }
+  .bad { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); }
+  .warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+  .neutral { background: var(--tint); color: var(--accent); }
+  .two { display: grid; gap: 16px; grid-template-columns: 1fr 1fr; }
+  @media (max-width: 760px) { .two { grid-template-columns: 1fr; } }
+  .kv { display: grid; grid-template-columns: 130px 1fr; gap: 4px 10px; }
+  .kv div:nth-child(odd) { color: var(--muted); }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--card);
+           color: var(--ink); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input, select { font: inherit; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+  input[type=number] { width: 80px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; }
+  canvas { width: 100%; height: 220px; display: block; }
+  .muted { color: var(--muted); }
+  .msg { min-height: 20px; font-size: 13px; }
+  .mismatch { outline: 2px solid var(--warn); outline-offset: 2px; border-radius: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Laundry Drying Station</h1>
+    <div class="muted">Gateway <b id="dev">gw-01</b> · updated <span id="updated">—</span></div>
+  </div>
+  <div class="row">
+    <span id="onlineBadge" class="badge neutral">connecting…</span>
+    <span id="leakBadge" class="badge neutral">water —</span>
+  </div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Latest values</h2>
+    <div class="grid">
+      <div class="tile"><div class="label">Weight</div><div class="value" id="v_weight">—</div><div class="sub">grams</div></div>
+      <div class="tile"><div class="label">Temperature</div><div class="value" id="v_temp">—</div><div class="sub">°C</div></div>
+      <div class="tile"><div class="label">Humidity</div><div class="value" id="v_rh">—</div><div class="sub">% RH</div></div>
+      <div class="tile"><div class="label">Light</div><div class="value" id="v_lux">—</div><div class="sub">lux</div></div>
+      <div class="tile"><div class="label">Fan power</div><div class="value" id="v_fan">—</div><div class="sub" id="v_fan_sub">V · mA</div></div>
+      <div class="tile"><div class="label">Node sensors</div><div class="value" id="v_flags" style="font-size:15px">—</div><div class="sub" id="v_seq">seq —</div></div>
+    </div>
+  </section>
+
+  <section class="two">
+    <div class="card" id="reqCard">
+      <h2>Requested (last command sent)</h2>
+      <div class="kv" id="reqKv"><div>Command</div><div>none</div></div>
+    </div>
+    <div class="card" id="confCard">
+      <h2>Confirmed by gateway</h2>
+      <div class="kv" id="confKv"><div>Ack</div><div>none yet</div></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Fan control</h2>
+    <div class="row" style="margin-bottom:10px">
+      <button class="primary" data-cmd="start">Start</button>
+      <button class="danger" data-cmd="stop">Stop</button>
+      <span class="muted" style="margin-left:8px">PWM</span>
+      <button data-pwm="30">30 %</button>
+      <button data-pwm="60">60 %</button>
+      <button data-pwm="100">100 %</button>
+      <input type="number" id="pwmCustom" min="0" max="100" value="45" aria-label="Custom PWM percent">
+      <button id="pwmCustomBtn">Set</button>
+      <select id="source" aria-label="Command source">
+        <option value="manual">Manual</option>
+        <option value="test">TEST</option>
+      </select>
+    </div>
+    <div class="row">
+      <input type="password" id="dashKey" placeholder="Dashboard key" autocomplete="off" aria-label="Dashboard key">
+      <button id="saveKey">Save key</button>
+      <span class="muted">Needed to send commands. Stored only in this browser.</span>
+    </div>
+    <div class="msg" id="cmdMsg"></div>
+    <div class="muted" style="font-size:12px">Commands expire after 30 s. The gateway may refuse a command for safety (leak, stop button, sensor fault); that shows under "Confirmed".</div>
+  </section>
+
+  <section class="card">
+    <h2>Weight and humidity (last 120 readings)</h2>
+    <canvas id="chart" width="1000" height="220" role="img" aria-label="Weight and humidity over time"></canvas>
+    <div class="row muted" style="font-size:12px;margin-top:6px">
+      <span style="color:var(--accent)">━ weight (g, left)</span><span style="color:var(--warn)">━ humidity (%, right)</span>
+    </div>
+  </section>
+
+  <section class="two">
+    <div class="card">
+      <h2>Command log</h2>
+      <table><thead><tr><th>Time</th><th>ID</th><th>Command</th><th>Source</th><th>Gateway</th></tr></thead>
+        <tbody id="logBody"><tr><td colspan="5" class="muted">—</td></tr></tbody></table>
+    </div>
+    <div class="card">
+      <h2>Events</h2>
+      <table><thead><tr><th>Time</th><th>Type</th><th>Detail</th></tr></thead>
+        <tbody id="evBody"><tr><td colspan="3" class="muted">—</td></tr></tbody></table>
+    </div>
+  </section>
+</main>
+
+<script>
+const DEVICE = "gw-01";
+const $ = id => document.getElementById(id);
+const fmt = (v, d = 1) => (v === null || v === undefined || Number.isNaN(v)) ? "—" : Number(v).toFixed(d);
+const time = t => t ? new Date(t).toLocaleTimeString() : "—";
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+let dashKey = "";
+try { dashKey = localStorage.getItem("dashKey") || ""; } catch (e) {}
+$("dashKey").value = dashKey;
+$("saveKey").onclick = () => {
+  dashKey = $("dashKey").value.trim();
+  try { localStorage.setItem("dashKey", dashKey); } catch (e) {}
+  $("cmdMsg").textContent = dashKey ? "Key saved." : "Key cleared.";
+};
+
+async function getJson(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  if (!r.ok) throw new Error(`${url} → HTTP ${r.status}`);
+  return r.json();
+}
+
+function describeCmd(c) {
+  if (!c) return "—";
+  if (c.action === "stop") return "Stop";
+  if (c.action === "start") return c.pwm_pct != null ? `Start @ ${c.pwm_pct} %` : "Start";
+  return `PWM ${c.pwm_pct} %`;
+}
+
+function kv(el, pairs) {
+  el.innerHTML = pairs.map(([k, v]) => `<div>${esc(k)}</div><div>${v}</div>`).join("");
+}
+
+async function refreshStatus() {
+  try {
+    const s = await getJson(`/api/status?device_id=${DEVICE}`);
+    const g = s.gateway || {};
+    const L = s.latest || {};
+
+    // header
+    $("updated").textContent = g.seconds_ago == null ? "never" : `${g.seconds_ago} s ago (${time(g.last_seen)})`;
+    $("onlineBadge").className = "badge " + (g.online ? "ok" : "bad");
+    $("onlineBadge").textContent = g.online ? "gateway online" : "gateway offline";
+    const leak = L.leak;
+    $("leakBadge").className = "badge " + (leak === true ? "bad" : leak === false ? "ok" : "neutral");
+    $("leakBadge").textContent = leak === true ? "WATER LEAK" : leak === false ? "water dry" : "water —";
+
+    // tiles
+    $("v_weight").textContent = fmt(L.weight_g, 1);
+    $("v_temp").textContent = fmt(L.temp_c, 1);
+    $("v_rh").textContent = fmt(L.rh, 1);
+    $("v_lux").textContent = fmt(L.lux, 0);
+    $("v_fan").textContent = L.fan_v == null ? "—" : `${fmt(L.fan_v, 2)} V`;
+    $("v_fan_sub").textContent = L.fan_ma == null ? "V · mA" : `${fmt(L.fan_ma, 0)} mA`;
+    const f = L.flags ?? 0;
+    $("v_flags").innerHTML = L.flags == null ? "—" :
+      `SHT31 ${f & 1 ? "✓" : "✗"} · HX711 ${f & 2 ? "✓" : "✗"}`;
+    $("v_seq").textContent = L.seq == null ? "seq —" : `seq ${L.seq}`;
+
+    // requested
+    const r = s.requested;
+    if (!r) {
+      kv($("reqKv"), [["Command", "none (gateway uses fallback)"]]);
+    } else {
+      const left = Math.round((new Date(r.expires_at) - Date.now()) / 1000);
+      kv($("reqKv"), [
+        ["Command", `<b>${esc(describeCmd(r))}</b>`],
+        ["ID", esc(r.command_id)],
+        ["Source", r.source === "test" ? `<span class="badge warn">TEST</span>` : esc(r.source)],
+        ["Sent", time(r.issued_at)],
+        ["Valid", r.expired || left <= 0 ? `<span class="badge bad">expired</span>` : `<span class="badge ok">${left} s left</span>`],
+      ]);
+    }
+
+    // confirmed (ack for the current command, else last ack) + what the fan is actually doing
+    const a = s.requested_ack || s.confirmed;
+    const isCurrent = !!s.requested_ack;
+    const fanNow = g.fan_on == null ? "—" : g.fan_on ? `ON at ${fmt(g.pwm_pct, 0)} % PWM` : "OFF";
+    const rows = [["Fan now", `<b>${fanNow}</b> <span class="muted">(from latest reading, no tach)</span>`]];
+    if (!a) {
+      rows.push(["Ack", r ? `<span class="badge warn">waiting for gateway…</span>` : "none yet"]);
+    } else {
+      const cls = a.status === "applied" ? "ok" : a.status === "rejected" ? "bad" : "warn";
+      rows.push(["Ack", `<span class="badge ${cls}">${esc(a.status)}</span>${isCurrent ? "" : ` <span class="muted">(older command)</span>`}`]);
+      rows.push(["For ID", esc(a.command_id)]);
+      if (a.reason) rows.push(["Reason", `<b>${esc(a.reason)}</b>`]);
+      rows.push(["Reported", a.fan_on == null ? "—" : a.fan_on ? `ON at ${fmt(a.pwm_pct_actual, 0)} %` : "OFF"]);
+      rows.push(["At", time(a.acked_at)]);
+    }
+    if (r && !isCurrent && !r.expired) rows.splice(1, 0, ["", `<span class="badge warn">current command not confirmed yet</span>`]);
+    kv($("confKv"), rows);
+
+    // highlight when requested and confirmed disagree
+    const mismatch = r && s.requested_ack && s.requested_ack.status !== "applied";
+    $("confCard").classList.toggle("mismatch", !!mismatch);
+  } catch (e) {
+    $("onlineBadge").className = "badge bad";
+    $("onlineBadge").textContent = "API unreachable";
+    $("updated").textContent = e.message;
+  }
+}
+
+function drawChart(rows) {
+  const c = $("chart"), ctx = c.getContext("2d");
+  const dpr = window.devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  c.width = W * dpr; c.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const css = getComputedStyle(document.documentElement);
+  const col = n => css.getPropertyValue(n).trim();
+  const pad = { l: 52, r: 44, t: 10, b: 24 };
+  const pts = rows.filter(r => r.weight_g != null || r.rh != null);
+  ctx.font = "11px system-ui"; ctx.fillStyle = col("--muted");
+  if (pts.length < 2) { ctx.fillText("Waiting for readings…", pad.l, H / 2); return; }
+
+  const t = pts.map(p => new Date(p.ts).getTime());
+  const t0 = Math.min(...t), t1 = Math.max(...t) || t0 + 1;
+  const X = v => pad.l + (v - t0) / Math.max(1, t1 - t0) * (W - pad.l - pad.r);
+  const range = arr => { const v = arr.filter(x => x != null); if (!v.length) return [0, 1];
+    let lo = Math.min(...v), hi = Math.max(...v); if (hi - lo < 1) { lo -= 0.5; hi += 0.5; } return [lo, hi]; };
+  const [wLo, wHi] = range(pts.map(p => p.weight_g));
+  const [hLo, hHi] = range(pts.map(p => p.rh));
+  const Yw = v => pad.t + (1 - (v - wLo) / (wHi - wLo)) * (H - pad.t - pad.b);
+  const Yh = v => pad.t + (1 - (v - hLo) / (hHi - hLo)) * (H - pad.t - pad.b);
+
+  ctx.strokeStyle = col("--line"); ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = pad.t + i * (H - pad.t - pad.b) / 4;
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
+    ctx.fillStyle = col("--muted");
+    ctx.textAlign = "right"; ctx.fillText((wHi - i * (wHi - wLo) / 4).toFixed(0), pad.l - 6, y + 4);
+    ctx.textAlign = "left"; ctx.fillText((hHi - i * (hHi - hLo) / 4).toFixed(0), W - pad.r + 6, y + 4);
+  }
+  ctx.textAlign = "left"; ctx.fillText(new Date(t0).toLocaleTimeString(), pad.l, H - 6);
+  ctx.textAlign = "right"; ctx.fillText(new Date(t1).toLocaleTimeString(), W - pad.r, H - 6);
+
+  const line = (key, Y, color) => {
+    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath(); let started = false;
+    pts.forEach((p, i) => { if (p[key] == null) { started = false; return; }
+      const x = X(t[i]), y = Y(p[key]); if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y); });
+    ctx.stroke();
+  };
+  line("rh", Yh, col("--warn"));
+  line("weight_g", Yw, col("--accent"));
+}
+
+async function refreshSlow() {
+  try {
+    const [rows, log, ev] = await Promise.all([
+      getJson(`/api/readings?device_id=${DEVICE}&limit=120`),
+      getJson(`/api/commands/log?device_id=${DEVICE}&limit=8`),
+      getJson(`/api/events?device_id=${DEVICE}&limit=8`),
+    ]);
+    drawChart(rows);
+    $("logBody").innerHTML = log.length ? log.map(c => {
+      const a = c.ack;
+      const st = !a ? `<span class="muted">no ack</span>` :
+        `<span class="badge ${a.status === "applied" ? "ok" : a.status === "rejected" ? "bad" : "warn"}">${esc(a.status)}</span>${a.reason ? " " + esc(a.reason) : ""}`;
+      return `<tr><td>${time(c.issued_at)}</td><td>${esc(c.command_id)}</td><td>${esc(describeCmd(c))}</td><td>${esc(c.source)}</td><td>${st}</td></tr>`;
+    }).join("") : `<tr><td colspan="5" class="muted">no commands yet</td></tr>`;
+    $("evBody").innerHTML = ev.length ? ev.map(e =>
+      `<tr><td>${time(e.ts)}</td><td>${esc(e.type)}</td><td class="muted">${esc(JSON.stringify(e.detail || {})).slice(0, 80)}</td></tr>`
+    ).join("") : `<tr><td colspan="3" class="muted">no events yet</td></tr>`;
+  } catch (e) { /* status line already shows API problems */ }
+}
+
+async function send(body) {
+  if (!dashKey) { $("cmdMsg").textContent = "Enter the dashboard key first."; return; }
+  body = { device_id: DEVICE, source: $("source").value, ...body };
+  $("cmdMsg").textContent = "Sending…";
+  try {
+    const r = await fetch("/api/commands", {
+      method: "POST", headers: { "content-type": "application/json", "x-dashboard-key": dashKey },
+      body: JSON.stringify(body),
+    });
+    const j = await r.json();
+    $("cmdMsg").textContent = r.ok ? `Sent ${j.command.command_id}: ${describeCmd(j.command)}. Waiting for the gateway to confirm…`
+                                   : `Refused: ${j.error || r.status}`;
+    refreshStatus(); refreshSlow();
+  } catch (e) { $("cmdMsg").textContent = "Send failed: " + e.message; }
+}
+
+document.querySelectorAll("[data-cmd]").forEach(b => b.onclick = () => send({ action: b.dataset.cmd }));
+document.querySelectorAll("[data-pwm]").forEach(b => b.onclick = () => send({ action: "set_pwm", pwm_pct: Number(b.dataset.pwm) }));
+$("pwmCustomBtn").onclick = () => {
+  const v = Number($("pwmCustom").value);
+  if (!(v >= 0 && v <= 100)) { $("cmdMsg").textContent = "PWM must be 0–100."; return; }
+  send({ action: "set_pwm", pwm_pct: v });
+};
+
+refreshStatus(); refreshSlow();
+setInterval(refreshStatus, 2000);
+setInterval(refreshSlow, 5000);
+window.addEventListener("resize", refreshSlow);
+</script>
+</body>
+</html>
