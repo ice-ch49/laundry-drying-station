@@ -110,7 +110,47 @@
       <span class="muted">Needed to send commands. Stored only in this browser.</span>
     </div>
     <div class="msg" id="cmdMsg"></div>
+    <div class="muted" style="font-size:12px" id="runHint"></div>
     <div class="muted" style="font-size:12px">Commands expire after 30 s. The gateway may refuse a command for safety (leak, stop button, sensor fault); that shows under "Confirmed".</div>
+  </section>
+
+  <section class="card" id="runCard">
+    <h2>Drying run</h2>
+    <div id="runIdle">
+      <div class="muted" style="margin-bottom:8px">1) Hang the <b>dry</b> shirt → "Use current weight". 2) Wet it and hang it again. 3) Start run.</div>
+      <div class="row" style="margin-bottom:8px">
+        <input id="runGarment" placeholder="Garment (e.g. cotton T-shirt)" style="min-width:220px" aria-label="Garment">
+        <input type="number" id="runDry" min="1" step="0.1" placeholder="Dry weight g" style="width:120px" aria-label="Dry weight in grams">
+        <button id="useWeight">Use current weight</button>
+        <select id="runMode" aria-label="Run mode">
+          <option value="fixed-30">Fixed 30 %</option>
+          <option value="fixed-60">Fixed 60 %</option>
+          <option value="fixed-100">Fixed 100 %</option>
+          <option value="ai">AI</option>
+          <option value="manual">Manual</option>
+        </select>
+      </div>
+      <div class="row">
+        <input id="runNotes" placeholder="Notes (optional)" style="flex:1;min-width:200px" aria-label="Notes">
+        <button class="primary" id="runStart">Start run</button>
+      </div>
+    </div>
+    <div id="runActive" style="display:none">
+      <div class="grid" style="margin-bottom:10px">
+        <div class="tile"><div class="label">Run</div><div class="value" id="r_id" style="font-size:15px">—</div><div class="sub" id="r_mode">—</div></div>
+        <div class="tile"><div class="label">Running for</div><div class="value" id="r_time">—</div><div class="sub" id="r_since">—</div></div>
+        <div class="tile"><div class="label">Weight now</div><div class="value" id="r_now">—</div><div class="sub" id="r_start">start —</div></div>
+        <div class="tile"><div class="label">Water left</div><div class="value" id="r_water">—</div><div class="sub" id="r_dry">dry —</div></div>
+        <div class="tile"><div class="label">Water removed</div><div class="value" id="r_pct">—</div><div class="sub">of the starting water</div></div>
+      </div>
+      <div class="row">
+        <input id="runEndNotes" placeholder="End notes (optional, e.g. felt dry)" style="flex:1;min-width:200px" aria-label="End notes">
+        <button class="danger" id="runStop">Stop run</button>
+      </div>
+    </div>
+    <div class="msg" id="runMsg"></div>
+    <table style="margin-top:6px"><thead><tr><th>Run</th><th>Mode</th><th>Garment</th><th>Started</th><th>Length</th><th>Weight start → end</th><th>Readings</th><th></th></tr></thead>
+      <tbody id="runsBody"><tr><td colspan="8" class="muted">—</td></tr></tbody></table>
   </section>
 
   <section class="card">
@@ -143,6 +183,7 @@ const time = t => t ? new Date(t).toLocaleTimeString() : "—";
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 let dashKey = "";
+let lastWeight = null, activeRun = null, stopArmed = false;
 try { dashKey = localStorage.getItem("dashKey") || ""; } catch (e) {}
 $("dashKey").value = dashKey;
 $("saveKey").onclick = () => {
@@ -184,6 +225,7 @@ async function refreshStatus() {
 
     // tiles
     $("v_weight").textContent = fmt(L.weight_g, 1);
+    lastWeight = L.weight_g ?? null;
     $("v_temp").textContent = fmt(L.temp_c, 1);
     $("v_rh").textContent = fmt(L.rh, 1);
     $("v_lux").textContent = fmt(L.lux, 0);
@@ -317,6 +359,81 @@ async function send(body) {
   } catch (e) { $("cmdMsg").textContent = "Send failed: " + e.message; }
 }
 
+const dur = ms => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+
+async function refreshRun() {
+  try {
+    activeRun = await getJson(`/api/runs/active?device_id=${DEVICE}`);
+  } catch (e) { return; }
+  $("runIdle").style.display = activeRun ? "none" : "";
+  $("runActive").style.display = activeRun ? "" : "none";
+  $("runHint").textContent = activeRun && activeRun.pwm_pct != null
+    ? `Run ${activeRun.run_id} holds the fan at ${activeRun.pwm_pct} %. A manual command only lasts 30 s; stop the run to take over.` : "";
+  if (!activeRun) return;
+  const R = activeRun, now = lastWeight;
+  $("r_id").textContent = R.run_id;
+  $("r_mode").textContent = `${R.mode}${R.garment ? " · " + R.garment : ""}`;
+  $("r_time").textContent = dur(Date.now() - new Date(R.start));
+  $("r_since").textContent = `since ${time(R.start)}`;
+  $("r_now").textContent = now == null ? "—" : `${fmt(now, 1)} g`;
+  $("r_start").textContent = R.start_weight_g == null ? "start —" : `start ${fmt(R.start_weight_g, 1)} g`;
+  $("r_water").textContent = now == null ? "—" : `${fmt(Math.max(0, now - R.dry_weight_g), 1)} g`;
+  $("r_dry").textContent = `dry ${fmt(R.dry_weight_g, 1)} g`;
+  const startWater = (R.start_weight_g ?? NaN) - R.dry_weight_g;
+  $("r_pct").textContent = now == null || !(startWater > 0) ? "—"
+    : `${fmt(Math.min(100, Math.max(0, (R.start_weight_g - now) / startWater * 100)), 0)} %`;
+}
+
+async function refreshRunsTable() {
+  try {
+    const runs = await getJson(`/api/runs?device_id=${DEVICE}&limit=10`);
+    $("runsBody").innerHTML = runs.length ? runs.map(r => {
+      const len = r.end ? dur(new Date(r.end) - new Date(r.start)) : "running";
+      const w = `${fmt(r.start_weight_g, 1)} → ${r.end_weight_g == null ? "…" : fmt(r.end_weight_g, 1)} g`;
+      return `<tr><td>${esc(r.run_id)}</td><td>${esc(r.mode)}</td><td>${esc(r.garment)}</td>`
+        + `<td>${new Date(r.start).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</td>`
+        + `<td>${len}</td><td>${w}</td><td>${r.readings}</td>`
+        + `<td><a href="/api/runs/${encodeURIComponent(r.run_id)}/readings.csv" style="color:var(--accent)">CSV</a></td></tr>`;
+    }).join("") : `<tr><td colspan="8" class="muted">no runs yet</td></tr>`;
+  } catch (e) {}
+}
+
+async function postKey(url, body) {
+  if (!dashKey) throw new Error("Enter the dashboard key first (Fan control box).");
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-dashboard-key": dashKey }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+
+$("useWeight").onclick = () => {
+  if (lastWeight == null) { $("runMsg").textContent = "No weight reading yet."; return; }
+  $("runDry").value = Number(lastWeight).toFixed(1);
+  $("runMsg").textContent = `Dry weight set to ${Number(lastWeight).toFixed(1)} g. Now wet the shirt, hang it, then Start run.`;
+};
+$("runStart").onclick = async () => {
+  const dry = Number($("runDry").value);
+  if (!(dry > 0)) { $("runMsg").textContent = "Enter the dry weight first (weigh the shirt dry)."; return; }
+  if (lastWeight != null && lastWeight <= dry) { $("runMsg").textContent = "The scale is not heavier than the dry weight — is the shirt wet and hanging?"; return; }
+  try {
+    const j = await postKey("/api/runs/start", { device_id: DEVICE, garment: $("runGarment").value.trim(),
+      dry_weight_g: dry, mode: $("runMode").value, notes: $("runNotes").value.trim() });
+    $("runMsg").textContent = `Started ${j.run.run_id}.`;
+    $("runNotes").value = "";
+    refreshRun(); refreshRunsTable(); refreshStatus();
+  } catch (e) { $("runMsg").textContent = "Could not start: " + e.message; }
+};
+$("runStop").onclick = async () => {
+  if (!stopArmed) { stopArmed = true; $("runStop").textContent = "Click again to stop"; setTimeout(() => { stopArmed = false; $("runStop").textContent = "Stop run"; }, 4000); return; }
+  stopArmed = false; $("runStop").textContent = "Stop run";
+  try {
+    const j = await postKey("/api/runs/stop", { device_id: DEVICE, notes: $("runEndNotes").value.trim(), stop_fan: true });
+    $("runMsg").textContent = `Stopped ${j.run.run_id}. Fan stop sent. Download its data from the table (CSV).`;
+    $("runEndNotes").value = "";
+    refreshRun(); refreshRunsTable(); refreshStatus();
+  } catch (e) { $("runMsg").textContent = "Could not stop: " + e.message; }
+};
+
 document.querySelectorAll("[data-cmd]").forEach(b => b.onclick = () => send({ action: b.dataset.cmd }));
 document.querySelectorAll("[data-pwm]").forEach(b => b.onclick = () => send({ action: "set_pwm", pwm_pct: Number(b.dataset.pwm) }));
 $("pwmCustomBtn").onclick = () => {
@@ -325,7 +442,9 @@ $("pwmCustomBtn").onclick = () => {
   send({ action: "set_pwm", pwm_pct: v });
 };
 
-refreshStatus(); refreshSlow();
+refreshStatus(); refreshSlow(); refreshRun(); refreshRunsTable();
+setInterval(refreshRun, 2000);
+setInterval(refreshRunsTable, 15000);
 setInterval(refreshStatus, 1000);
 setInterval(refreshSlow, 2000);
 window.addEventListener("resize", refreshSlow);

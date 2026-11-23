@@ -19,6 +19,8 @@ const MAX_BATCH = 500;                                    // max readings per PO
 const ONLINE_AFTER_S = 30;                                // gateway "online" if seen within 30 s
 const ACTIONS = ["start", "stop", "set_pwm"];
 const SOURCES = ["manual", "ai", "test"];
+const RUN_MODES = { "fixed-30": 30, "fixed-60": 60, "fixed-100": 100, "ai": null, "manual": null };
+const RENEW_WHEN_LEFT_S = 12;                             // fixed-speed runs: renew the command before it expires
 const ACK_STATUSES = ["applied", "rejected", "expired"];
 const ACK_REASONS = ["leak", "stop_pressed", "sensor_fault"];
 const LEGACY_LEVELS = { off: null, low: 30, medium: 60, high: 100 };   // old { fan_level } commands
@@ -47,6 +49,8 @@ async function connectDb() {
     await db.collection("command_acks").createIndex({ device_id: 1, command_id: 1 }, { unique: true, name: "one_ack" });
     await db.collection("command_log").createIndex({ device_id: 1, issued_at: -1 }, { name: "latest" });
     await db.collection("events").createIndex({ device_id: 1, ts: -1 }, { name: "latest" });
+    await db.collection("runs").createIndex({ run_id: 1 }, { unique: true, name: "run_id" });
+    await db.collection("runs").createIndex({ device_id: 1, start: -1 }, { name: "latest" });
     console.log(`MongoDB connected (database: ${db.databaseName})`);
   } catch (err) {
     console.error("MongoDB connection failed, retrying in 5 s:", err.message);
@@ -99,6 +103,51 @@ async function currentCommand(deviceId) {
   return publicCommand(await db.collection("commands").findOne({ device_id: deviceId }));
 }
 
+// Create + store a new command (used by POST /api/commands and by fixed-speed runs)
+async function issueCommand({ device_id, action, pwm_pct = null, source = "manual", auto_renew = false, run_id = null }) {
+  const issued_at = new Date();
+  const cmd = {
+    device_id, command_id: await nextCommandId(), action, pwm_pct: action === "stop" ? null : pwm_pct,
+    source, issued_at, expires_at: new Date(issued_at.getTime() + COMMAND_TTL_SECONDS * 1000), run_id,
+  };
+  // Latest command per device (what the gateway gets) + full history (for the report)
+  await db.collection("commands").replaceOne({ device_id }, cmd, { upsert: true });
+  await db.collection("command_log").insertOne({ ...cmd, auto_renew });
+  return cmd;
+}
+
+// ---------------------------------------------------------------- drying runs
+const activeRun = deviceId => db.collection("runs").findOne({ device_id: deviceId, active: true }, { projection: { _id: 0 } });
+
+async function latestWeight(deviceId) {
+  const r = await db.collection("readings").find({ device_id: deviceId, weight_g: { $ne: null } })
+    .sort({ received_at: -1, node_ms: -1 }).limit(1).next();
+  return r ? r.weight_g : null;
+}
+
+// run-2026-11-24-a, -b, -c … (Bangkok date)
+async function nextRunId() {
+  const day = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Bangkok" });
+  const n = await db.collection("runs").countDocuments({ run_id: { $regex: `^run-${day}-` } });
+  let suffix = "", k = n;
+  do { suffix = String.fromCharCode(97 + (k % 26)) + suffix; k = Math.floor(k / 26) - 1; } while (k >= 0);
+  return `run-${day}-${suffix}`;
+}
+
+// Fixed-speed run: keep the fan at the run's speed by renewing the command before it expires.
+// A manual command still wins for its 30 s; after that the run's speed comes back.
+async function keepRunSpeed(deviceId) {
+  const run = await activeRun(deviceId);
+  if (!run || run.pwm_pct == null) return;
+  const cmd = await db.collection("commands").findOne({ device_id: deviceId });
+  const leftS = cmd ? (cmd.expires_at.getTime() - Date.now()) / 1000 : -1;
+  const isRunCmd = cmd && cmd.run_id === run.run_id;
+  if (!cmd || !cmd.command_id || leftS < (isRunCmd ? RENEW_WHEN_LEFT_S : 0)) {
+    return issueCommand({ device_id: deviceId, action: "start", pwm_pct: run.pwm_pct,
+                          source: "manual", auto_renew: true, run_id: run.run_id });
+  }
+}
+
 // ---------------------------------------------------------------- health
 app.get("/health", (req, res) => res.json({ ok: true, time: new Date().toISOString() }));
 app.get("/health/db", async (req, res) => {
@@ -129,12 +178,13 @@ app.post("/api/readings", needDevice, needDb, async (req, res) => {
   }
 
   const now = new Date();
+  const run = await activeRun(device_id);                 // readings during a run get its run_id
   const docs = [];
   let rejected = 0;
   for (const r of readings) {
     if (!r || !Number.isInteger(r.seq) || !Number.isInteger(r.node_ms)) { rejected++; continue; }
     docs.push({
-      device_id, run_id: r.run_id ?? run_id,
+      device_id, run_id: run ? run.run_id : (r.run_id ?? run_id ?? null),
       node_id: Number.isInteger(r.node_id) ? r.node_id : 1,
       seq: r.seq, node_ms: r.node_ms,
       ts: num(r.gw_epoch_ms) ? new Date(r.gw_epoch_ms) : now,
@@ -168,6 +218,7 @@ app.post("/api/readings", needDevice, needDb, async (req, res) => {
 
   await db.collection("devices").updateOne(
     { device_id }, { $set: { device_id, last_seen: now } }, { upsert: true });
+  if (run) await keepRunSpeed(device_id);
 
   res.json({ ok: true, inserted, duplicates, rejected, command: await currentCommand(device_id) });
 });
@@ -234,14 +285,7 @@ app.post("/api/commands", needCommander, needDb, async (req, res) => {
   if (action === "stop") pwm_pct = null;
   if (!SOURCES.includes(source)) source = "manual";
 
-  const issued_at = new Date();
-  const cmd = {
-    device_id, command_id: await nextCommandId(), action, pwm_pct, source, issued_at,
-    expires_at: new Date(issued_at.getTime() + COMMAND_TTL_SECONDS * 1000),
-  };
-  // Latest command per device (what the gateway gets) + full history (for the report)
-  await db.collection("commands").replaceOne({ device_id }, cmd, { upsert: true });
-  await db.collection("command_log").insertOne({ ...cmd });
+  const cmd = await issueCommand({ device_id, action, pwm_pct, source });
   res.json({ ok: true, command: publicCommand(cmd) });
 });
 
@@ -296,9 +340,79 @@ app.get("/api/events", needDb, async (req, res) => {
 app.get("/api/commands/log", needDb, async (req, res) => {
   const limit = Math.min(Number(req.query.limit) || 20, 200);
   const filter = req.query.device_id ? { device_id: req.query.device_id } : {};
+  if (!req.query.all) filter.auto_renew = { $ne: true };   // hide fixed-speed renewals by default
   const rows = await db.collection("command_log")
     .find(filter, { projection: { _id: 0 } }).sort({ issued_at: -1 }).limit(limit).toArray();
   res.json(rows);
+});
+
+// ---------------------------------------------------------------- drying run routes
+// POST /api/runs/start   (x-dashboard-key or x-device-token)
+// { "device_id":"gw-01", "garment":"cotton T-shirt", "dry_weight_g":180, "mode":"fixed-60", "notes":"" }
+app.post("/api/runs/start", needCommander, needDb, async (req, res) => {
+  const { device_id = "gw-01", garment = "", dry_weight_g, mode, notes = "" } = req.body || {};
+  if (!(mode in RUN_MODES)) {
+    return res.status(400).json({ ok: false, error: `mode must be one of ${Object.keys(RUN_MODES).join(", ")}` });
+  }
+  if (typeof dry_weight_g !== "number" || !(dry_weight_g > 0)) {
+    return res.status(400).json({ ok: false, error: "dry_weight_g must be a positive number (weigh the shirt dry first)" });
+  }
+  const current = await activeRun(device_id);
+  if (current) return res.status(409).json({ ok: false, error: `run ${current.run_id} is still active — stop it first` });
+
+  const run = {
+    run_id: await nextRunId(), device_id, active: true,
+    garment: String(garment).slice(0, 80), dry_weight_g, mode, pwm_pct: RUN_MODES[mode],
+    notes: String(notes).slice(0, 300),
+    start: new Date(), start_weight_g: await latestWeight(device_id),
+    end: null, end_weight_g: null,
+  };
+  await db.collection("runs").insertOne({ ...run });
+  if (run.pwm_pct != null) {                                // fixed speed: the fan starts at once
+    await issueCommand({ device_id, action: "start", pwm_pct: run.pwm_pct, source: "manual", run_id: run.run_id });
+  }
+  res.json({ ok: true, run });
+});
+
+// POST /api/runs/stop   { "device_id":"gw-01", "stop_fan":true, "notes":"looked dry" }
+app.post("/api/runs/stop", needCommander, needDb, async (req, res) => {
+  const { device_id = "gw-01", stop_fan = true, notes } = req.body || {};
+  const run = await activeRun(device_id);
+  if (!run) return res.status(404).json({ ok: false, error: "no active run" });
+  const set = { active: false, end: new Date(), end_weight_g: await latestWeight(device_id) };
+  if (typeof notes === "string" && notes.trim()) {
+    set.notes = [run.notes, notes.trim()].filter(Boolean).join(" · ").slice(0, 300);
+  }
+  await db.collection("runs").updateOne({ run_id: run.run_id }, { $set: set });
+  if (stop_fan) await issueCommand({ device_id, action: "stop", source: "manual" });
+  res.json({ ok: true, run: { ...run, ...set } });
+});
+
+// GET /api/runs?device_id=gw-01&limit=20   → newest first, with reading counts
+app.get("/api/runs", needDb, async (req, res) => {
+  const limit = Math.min(Number(req.query.limit) || 20, 200);
+  const filter = req.query.device_id ? { device_id: req.query.device_id } : {};
+  const runs = await db.collection("runs").find(filter, { projection: { _id: 0 } })
+    .sort({ start: -1 }).limit(limit).toArray();
+  for (const r of runs) r.readings = await db.collection("readings").countDocuments({ run_id: r.run_id });
+  res.json(runs);
+});
+
+// GET /api/runs/active?device_id=gw-01
+app.get("/api/runs/active", needDb, async (req, res) => {
+  res.json(await activeRun(req.query.device_id || "gw-01"));
+});
+
+// GET /api/runs/<run_id>/readings.csv   → one run's readings, ready for AI training
+app.get("/api/runs/:run_id/readings.csv", needDb, async (req, res) => {
+  const cols = ["ts", "seq", "weight_g", "temp_c", "rh", "lux", "fan_v", "fan_ma", "fan_on", "pwm_pct", "leak", "flags"];
+  const rows = await db.collection("readings").find({ run_id: req.params.run_id }, { projection: { _id: 0 } })
+    .sort({ ts: 1, node_ms: 1 }).toArray();
+  const cell = v => (v == null ? "" : v instanceof Date ? v.toISOString() : String(v).replace(/[",\n]/g, " "));
+  const csv = [cols.join(",")].concat(rows.map(r => cols.map(c => cell(r[c])).join(","))).join("\n");
+  res.set("Content-Type", "text/csv");
+  res.set("Content-Disposition", `attachment; filename="${req.params.run_id.replace(/[^\w-]/g, "")}.csv"`);
+  res.send(csv);
 });
 
 // ---------------------------------------------------------------- start
