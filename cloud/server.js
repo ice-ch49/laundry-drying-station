@@ -7,6 +7,7 @@ require("dotenv").config();
 if (process.env.DNS_SERVERS) dns.setServers(process.env.DNS_SERVERS.split(","));
 
 const path = require("path");
+const fs = require("fs");
 const express = require("express");
 const cors = require("cors");
 const { MongoClient } = require("mongodb");
@@ -20,7 +21,50 @@ const ONLINE_AFTER_S = 30;                                // gateway "online" if
 const ACTIONS = ["start", "stop", "set_pwm"];
 const SOURCES = ["manual", "ai", "test"];
 const RUN_MODES = { "fixed-30": 30, "fixed-60": 60, "fixed-100": 100, "ai": null, "manual": null };
-const RENEW_WHEN_LEFT_S = 12;                             // fixed-speed runs: renew the command before it expires
+const RENEW_WHEN_LEFT_S = 12;
+const AI_MIN_CHANGE_S = 60;                               // AI runs: change fan level at most once a minute
+
+// ---------------------------------------------------------------- AI model (ml/train_model.py → cloud/model.json)
+const MODEL_PATH = process.env.MODEL_PATH || path.join(__dirname, "model.json");
+let MODEL = null;
+try {
+  MODEL = JSON.parse(fs.readFileSync(MODEL_PATH, "utf8"));
+  console.log(`AI model loaded: ${MODEL.trained_runs?.length ?? "?"} runs, levels ${MODEL.candidates_pwm}`);
+} catch (e) {
+  console.warn("No AI model (cloud/model.json) — AI runs are disabled until it is added");
+}
+
+// Pick the fan level for an AI run.
+// Goal: finish drying by the run's target time using the least fan energy.
+// No target → least energy. Behind schedule → fastest level. Nearly dry → lowest level.
+function aiDecide(run, reading) {
+  if (!MODEL || !reading || reading.weight_g == null) return null;
+  const water = reading.weight_g - run.dry_weight_g;
+  const fill = MODEL.feature_fill || {};
+  const elapsedMin = (Date.now() - new Date(run.start).getTime()) / 60000;
+  const remainingMin = run.target_minutes ? run.target_minutes - elapsedMin : null;
+  const options = MODEL.candidates_pwm.map(pwm => {
+    const x = { pwm_pct: pwm, water_left_g: Math.max(0, water),
+                rh: reading.rh ?? fill.rh, temp_c: reading.temp_c ?? fill.temp_c };
+    const rate = Math.max(MODEL.min_rate_gpm ?? 0.05,
+      MODEL.intercept + MODEL.features.reduce((sum, f, i) => sum + MODEL.coef[i] * (x[f] ?? fill[f] ?? 0), 0));
+    const minutes = Math.max(0, water) / rate;
+    const power = MODEL.power_w_by_pwm?.[String(pwm)] ?? pwm / 100;   // no INA219 data → PWM as a proxy
+    return { pwm, rate: +rate.toFixed(3), minutes: Math.round(minutes), energy: +(power * minutes).toFixed(1) };
+  });
+  const base = { water_left_g: +water.toFixed(1), remaining_min: remainingMin == null ? null : Math.round(remainingMin), options };
+  if (water <= run.dry_weight_g * (MODEL.dry_threshold_pct ?? 2) / 100) {
+    return { ...base, pwm: Math.min(...MODEL.candidates_pwm), reason: "nearly dry" };
+  }
+  const inTime = remainingMin == null ? options : options.filter(o => o.minutes <= remainingMin);
+  if (inTime.length) {
+    const best = inTime.reduce((a, b) => (b.energy < a.energy ? b : a));
+    return { ...base, pwm: best.pwm, predicted_min: best.minutes,
+             reason: remainingMin == null ? "least energy" : "least energy that finishes in time" };
+  }
+  const fastest = options.reduce((a, b) => (b.minutes < a.minutes ? b : a));
+  return { ...base, pwm: fastest.pwm, predicted_min: fastest.minutes, reason: "behind target: fastest level" };
+}                             // fixed-speed runs: renew the command before it expires
 const ACK_STATUSES = ["applied", "rejected", "expired"];
 const ACK_REASONS = ["leak", "stop_pressed", "sensor_fault"];
 const LEGACY_LEVELS = { off: null, low: 30, medium: 60, high: 100 };   // old { fan_level } commands
@@ -104,7 +148,7 @@ async function currentCommand(deviceId) {
 }
 
 // Create + store a new command (used by POST /api/commands and by fixed-speed runs)
-async function issueCommand({ device_id, action, pwm_pct = null, source = "manual", auto_renew = false, run_id = null }) {
+async function issueCommand({ device_id, action, pwm_pct = null, source = "manual", auto_renew = false, run_id = null, ai = null }) {
   const issued_at = new Date();
   const cmd = {
     device_id, command_id: await nextCommandId(), action, pwm_pct: action === "stop" ? null : pwm_pct,
@@ -112,7 +156,7 @@ async function issueCommand({ device_id, action, pwm_pct = null, source = "manua
   };
   // Latest command per device (what the gateway gets) + full history (for the report)
   await db.collection("commands").replaceOne({ device_id }, cmd, { upsert: true });
-  await db.collection("command_log").insertOne({ ...cmd, auto_renew });
+  await db.collection("command_log").insertOne({ ...cmd, auto_renew, ...(ai ? { ai } : {}) });
   return cmd;
 }
 
@@ -136,16 +180,36 @@ async function nextRunId() {
 
 // Fixed-speed run: keep the fan at the run's speed by renewing the command before it expires.
 // A manual command still wins for its 30 s; after that the run's speed comes back.
-async function keepRunSpeed(deviceId) {
+async function keepRunSpeed(deviceId, { force = false } = {}) {
   const run = await activeRun(deviceId);
-  if (!run || run.pwm_pct == null) return;
+  if (!run) return;
   const cmd = await db.collection("commands").findOne({ device_id: deviceId });
   const leftS = cmd ? (cmd.expires_at.getTime() - Date.now()) / 1000 : -1;
   const isRunCmd = cmd && cmd.run_id === run.run_id;
-  if (!cmd || !cmd.command_id || leftS < (isRunCmd ? RENEW_WHEN_LEFT_S : 0)) {
+  const needRenew = force || !cmd || !cmd.command_id || leftS < (isRunCmd ? RENEW_WHEN_LEFT_S : 0);
+
+  if (run.pwm_pct != null) {                              // fixed-speed run
+    if (!needRenew) return;
     return issueCommand({ device_id: deviceId, action: "start", pwm_pct: run.pwm_pct,
                           source: "manual", auto_renew: true, run_id: run.run_id });
   }
+
+  if (run.mode !== "ai" || !MODEL) return;                // manual runs: nothing automatic
+  if (!needRenew && !isRunCmd) return;                    // a manual command is active: it wins for 30 s
+  const reading = await db.collection("readings").find({ device_id: deviceId, weight_g: { $ne: null } })
+    .sort({ received_at: -1, node_ms: -1 }).limit(1).next();
+  const d = aiDecide(run, reading);
+  if (!d) return;
+  const lastChange = run.ai_last_change ? new Date(run.ai_last_change).getTime() : 0;
+  const changes = !isRunCmd || cmd.pwm_pct !== d.pwm;
+  const mayChange = !isRunCmd || Date.now() - lastChange >= AI_MIN_CHANGE_S * 1000;
+  if (!(needRenew || (changes && mayChange))) return;
+  const pwm = changes && !mayChange ? cmd.pwm_pct : d.pwm;   // too soon to change: renew the current level
+  const changed = !isRunCmd || cmd.pwm_pct !== pwm;
+  await db.collection("runs").updateOne({ run_id: run.run_id },
+    { $set: { ai_last: { ...d, at: new Date() }, ...(changed ? { ai_last_change: new Date() } : {}) } });
+  return issueCommand({ device_id: deviceId, action: "start", pwm_pct: pwm, source: "ai",
+                        auto_renew: !changed, run_id: run.run_id, ai: d });
 }
 
 // ---------------------------------------------------------------- health
@@ -350,12 +414,18 @@ app.get("/api/commands/log", needDb, async (req, res) => {
 // POST /api/runs/start   (x-dashboard-key or x-device-token)
 // { "device_id":"gw-01", "garment":"cotton T-shirt", "dry_weight_g":180, "mode":"fixed-60", "notes":"" }
 app.post("/api/runs/start", needCommander, needDb, async (req, res) => {
-  const { device_id = "gw-01", garment = "", dry_weight_g, mode, notes = "" } = req.body || {};
+  const { device_id = "gw-01", garment = "", dry_weight_g, mode, notes = "", target_minutes = null } = req.body || {};
   if (!(mode in RUN_MODES)) {
     return res.status(400).json({ ok: false, error: `mode must be one of ${Object.keys(RUN_MODES).join(", ")}` });
   }
   if (typeof dry_weight_g !== "number" || !(dry_weight_g > 0)) {
     return res.status(400).json({ ok: false, error: "dry_weight_g must be a positive number (weigh the shirt dry first)" });
+  }
+  if (mode === "ai" && !MODEL) {
+    return res.status(400).json({ ok: false, error: "AI model not loaded — add cloud/model.json and redeploy" });
+  }
+  if (target_minutes != null && !(typeof target_minutes === "number" && target_minutes > 0)) {
+    return res.status(400).json({ ok: false, error: "target_minutes must be a positive number" });
   }
   const current = await activeRun(device_id);
   if (current) return res.status(409).json({ ok: false, error: `run ${current.run_id} is still active — stop it first` });
@@ -366,10 +436,14 @@ app.post("/api/runs/start", needCommander, needDb, async (req, res) => {
     notes: String(notes).slice(0, 300),
     start: new Date(), start_weight_g: await latestWeight(device_id),
     end: null, end_weight_g: null,
+    target_minutes: mode === "ai" ? target_minutes : null,
+    ...(mode === "ai" ? { model_created: MODEL.created, model_runs: MODEL.trained_runs } : {}),
   };
   await db.collection("runs").insertOne({ ...run });
   if (run.pwm_pct != null) {                                // fixed speed: the fan starts at once
     await issueCommand({ device_id, action: "start", pwm_pct: run.pwm_pct, source: "manual", run_id: run.run_id });
+  } else if (mode === "ai") {
+    await keepRunSpeed(device_id, { force: true });         // AI picks the first level now
   }
   res.json({ ok: true, run });
 });
@@ -396,6 +470,13 @@ app.get("/api/runs", needDb, async (req, res) => {
     .sort({ start: -1 }).limit(limit).toArray();
   for (const r of runs) r.readings = await db.collection("readings").countDocuments({ run_id: r.run_id });
   res.json(runs);
+});
+
+// GET /api/model → is the AI model loaded, what it was trained on, how it tested
+app.get("/api/model", (req, res) => {
+  if (!MODEL) return res.json({ loaded: false });
+  const { created, trained_runs, candidates_pwm, power_w_by_pwm, features, test, policy } = MODEL;
+  res.json({ loaded: true, created, trained_runs, candidates_pwm, power_w_by_pwm, features, policy, test });
 });
 
 // GET /api/runs/active?device_id=gw-01

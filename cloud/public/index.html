@@ -130,6 +130,11 @@
           <option value="manual">Manual</option>
         </select>
       </div>
+      <div class="row" id="aiRow" style="display:none;margin-bottom:8px">
+        <span class="muted">Dry within</span>
+        <input type="number" id="runTarget" min="10" step="10" placeholder="minutes" style="width:110px" aria-label="Target minutes">
+        <span class="muted" id="modelInfo">AI model: checking…</span>
+      </div>
       <div class="row">
         <input id="runNotes" placeholder="Notes (optional)" style="flex:1;min-width:200px" aria-label="Notes">
         <button class="primary" id="runStart">Start run</button>
@@ -143,6 +148,7 @@
         <div class="tile"><div class="label">Water left</div><div class="value" id="r_water">—</div><div class="sub" id="r_dry">dry —</div></div>
         <div class="tile"><div class="label">Water removed</div><div class="value" id="r_pct">—</div><div class="sub">of the starting water</div></div>
       </div>
+      <div class="muted" id="r_ai" style="margin-bottom:8px"></div>
       <div class="row">
         <input id="runEndNotes" placeholder="End notes (optional, e.g. felt dry)" style="flex:1;min-width:200px" aria-label="End notes">
         <button class="danger" id="runStop">Stop run</button>
@@ -368,7 +374,8 @@ async function refreshRun() {
   $("runIdle").style.display = activeRun ? "none" : "";
   $("runActive").style.display = activeRun ? "" : "none";
   $("runHint").textContent = activeRun && activeRun.pwm_pct != null
-    ? `Run ${activeRun.run_id} holds the fan at ${activeRun.pwm_pct} %. A manual command only lasts 30 s; stop the run to take over.` : "";
+    ? `Run ${activeRun.run_id} holds the fan at ${activeRun.pwm_pct} %. A manual command only lasts 30 s; stop the run to take over.`
+    : activeRun && activeRun.mode === "ai" ? `AI run ${activeRun.run_id}: the model picks the fan speed. A manual command only lasts 30 s.` : "";
   if (!activeRun) return;
   const R = activeRun, now = lastWeight;
   $("r_id").textContent = R.run_id;
@@ -379,6 +386,12 @@ async function refreshRun() {
   $("r_start").textContent = R.start_weight_g == null ? "start —" : `start ${fmt(R.start_weight_g, 1)} g`;
   $("r_water").textContent = now == null ? "—" : `${fmt(Math.max(0, now - R.dry_weight_g), 1)} g`;
   $("r_dry").textContent = `dry ${fmt(R.dry_weight_g, 1)} g`;
+  const A = R.ai_last;
+  $("r_ai").innerHTML = R.mode !== "ai" ? "" : !A ? "AI: waiting for the first decision…"
+    : `<b>AI chose ${A.pwm} %</b> — ${esc(A.reason)}`
+      + (A.predicted_min != null ? ` · predicts ${A.predicted_min} min to dry` : "")
+      + (R.target_minutes ? ` · target ${R.target_minutes} min (${Math.max(0, A.remaining_min ?? 0)} min left)` : "")
+      + ` · <span class="muted">options: ${A.options.map(o => `${o.pwm}% ≈ ${o.minutes} min`).join(", ")}</span>`;
   const startWater = (R.start_weight_g ?? NaN) - R.dry_weight_g;
   $("r_pct").textContent = now == null || !(startWater > 0) ? "—"
     : `${fmt(Math.min(100, Math.max(0, (R.start_weight_g - now) / startWater * 100)), 0)} %`;
@@ -406,6 +419,19 @@ async function postKey(url, body) {
   return j;
 }
 
+let modelInfo = null;
+async function loadModelInfo() {
+  try { modelInfo = await getJson("/api/model"); } catch (e) { modelInfo = null; }
+  $("modelInfo").textContent = !modelInfo ? "AI model: unknown" : !modelInfo.loaded
+    ? "AI model: not loaded yet (add cloud/model.json)"
+    : `AI model: trained on ${modelInfo.trained_runs.length} runs · levels ${modelInfo.candidates_pwm.join("/")} %`;
+}
+$("runMode").onchange = () => {
+  const ai = $("runMode").value === "ai";
+  $("aiRow").style.display = ai ? "" : "none";
+  if (ai) loadModelInfo();
+};
+
 $("useWeight").onclick = () => {
   if (lastWeight == null) { $("runMsg").textContent = "No weight reading yet."; return; }
   $("runDry").value = Number(lastWeight).toFixed(1);
@@ -417,7 +443,8 @@ $("runStart").onclick = async () => {
   if (lastWeight != null && lastWeight <= dry) { $("runMsg").textContent = "The scale is not heavier than the dry weight — is the shirt wet and hanging?"; return; }
   try {
     const j = await postKey("/api/runs/start", { device_id: DEVICE, garment: $("runGarment").value.trim(),
-      dry_weight_g: dry, mode: $("runMode").value, notes: $("runNotes").value.trim() });
+      dry_weight_g: dry, mode: $("runMode").value, notes: $("runNotes").value.trim(),
+      target_minutes: $("runMode").value === "ai" && Number($("runTarget").value) > 0 ? Number($("runTarget").value) : null });
     $("runMsg").textContent = `Started ${j.run.run_id}.`;
     $("runNotes").value = "";
     refreshRun(); refreshRunsTable(); refreshStatus();
