@@ -135,8 +135,8 @@ const FIT_EVERY_S = 60;          // refit at most once a minute per run
 const FIT_SKIP_MIN = 3;          // first minutes: load cell settling, garment still swinging
 const FIT_MIN_POINTS = 10;       // minutes of data before the first estimate
 const FIT_MIN_PROGRESS = 0.35;   // trust the fit once ≥ 35 % of the estimated water is gone
-const STABLE_WINDOW_MIN = 5;     // "dry" = weight fell less than STABLE_DROP_G over the last 5 min …
-const STABLE_DROP_G = 1.5;
+const STABLE_WINDOW_MIN = 10;    // "dry" = weight fell less than STABLE_DROP_G over the last 10 min …
+const STABLE_DROP_G = 1.0;       // (strict, so slow drying at low fan / high humidity isn't mistaken for dry)
 const STABLE_MIN_RUN_MIN = 20;   // … and the run is at least 20 min old
 const fitCache = new Map();      // run_id → time of the last fit
 

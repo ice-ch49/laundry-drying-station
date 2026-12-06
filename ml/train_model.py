@@ -41,6 +41,7 @@ DEFAULT_API = "https://laundry-api-g0l4.onrender.com"
 FEATURES = ["pwm_pct", "water_left_g", "rh", "temp_c"]   # model inputs, in this order
 SKIP_FIRST_MIN = 3        # first minutes: shirt still dripping / settling on the hanger
 RATE_WINDOW_MIN = 2       # rate at minute i uses minutes i-2 .. i+2
+STABLE_WINDOW_MIN, STABLE_DROP_G, STABLE_MIN_RUN_MIN = 10, 1.0, 20   # same "dry" rule as the server
 MIN_RATE_GPM = 0.05       # never predict slower than this (avoids dividing by ~0)
 DRY_THRESHOLD_PCT = 2.0   # "dry" = water left below 2 % of the dry weight
 
@@ -111,6 +112,20 @@ def per_minute(run, data_dir):
         b = buckets[m]
         minutes.append({"minute": m, "weight": med(b, 0), "pwm_pct": med(b, 1),
                         "rh": med(b, 2), "temp_c": med(b, 3), "fan_w": med(b, 4)})
+    # A run left on after the shirt was dry (e.g. overnight) would add hours of flat weight and
+    # make "actual drying time" wrong: cut it where the weight stopped falling (server's rule)
+    for i, x in enumerate(minutes):
+        m = x["minute"]
+        if m < STABLE_MIN_RUN_MIN:
+            continue
+        before = [y["weight"] for y in minutes if m - STABLE_WINDOW_MIN - 1 <= y["minute"] <= m - STABLE_WINDOW_MIN + 1]
+        now = [y["weight"] for y in minutes if m - 1 <= y["minute"] <= m]
+        if before and now and statistics.mean(before) - statistics.mean(now) < STABLE_DROP_G:
+            if len(minutes) - i > 10:
+                print(f"  {run['run_id']}: weight stable from minute {m} -> using minutes 0-{m} "
+                      f"(dropped {len(minutes) - i - 1} flat minutes)")
+            minutes = minutes[:i + 1]
+            break
     by_min = {x["minute"]: x for x in minutes}
 
     out = []
@@ -307,10 +322,11 @@ def main():
     print(f"  fan power by PWM (W): {power_w or 'no INA219 data — server will use PWM as a proxy'}")
     print(f"  AI chooses between: {candidates} %")
     example = fill["water_left_g"]
-    print(f"\nExample decision (water left {example:.0f} g, average room):")
+    end_water = DRY_THRESHOLD_PCT / 100 * statistics.median(float(r["dry_weight_g"]) for r, _ in per_run.values())
+    print(f"\nExample decision (water left {example:.0f} g, average room) — same calculation as the server:")
     for c in candidates:
         r = predict(b0, b, [c, example, fill["rh"], fill["temp_c"]])
-        mins = example / r
+        mins = simulate_minutes(b0, b, example, end_water, c, fill["rh"], fill["temp_c"])
         e = power_w.get(str(c), c / 100) * mins
         print(f"  {c:>3} %: rate {r:.2f} g/min -> {mins:5.0f} min, energy {e:7.1f} {'Wmin' if power_w else 'units'}")
     print(f"\nSaved {args.out}  ->  send it to Chayapol (or commit it to cloud/model.json).")
