@@ -2,6 +2,8 @@
 // Env vars (cloud/.env locally, Render → Environment in the cloud):
 //   DATABASE_URL, DEVICE_TOKEN, COMMAND_TTL_SECONDS, DASHBOARD_KEY, PORT (Render sets PORT itself)
 //   DNS_SERVERS (local laptop only, e.g. 8.8.8.8,1.1.1.1 — fixes "querySrv ECONNREFUSED")
+//   BREVO_API_KEY, ALERT_EMAIL_FROM, ALERT_EMAIL_TO (comma-separated) — email alerts (M6) via Brevo's HTTP API
+//                 (Render's free plan blocks SMTP ports, so no SMTP). OFFLINE_ALERT_S (default 120).
 //   AI_LEARN_MIN (optional, default 15) — AI runs without a dry weight: minutes at a fixed speed
 //                 to measure the garment's drying curve before the AI takes over
 const dns = require("dns");
@@ -35,6 +37,88 @@ try {
 } catch (e) {
   console.warn("No AI model (cloud/model.json) — AI runs are disabled until it is added");
 }
+
+// ---------------------------------------------------------------- notifications (M6): email via Brevo
+const BREVO_API_KEY = process.env.BREVO_API_KEY;
+const ALERT_EMAIL_FROM = process.env.ALERT_EMAIL_FROM;
+const ALERT_EMAIL_TO = (process.env.ALERT_EMAIL_TO || "").split(",").map(s => s.trim()).filter(Boolean);
+const OFFLINE_ALERT_S = Number(process.env.OFFLINE_ALERT_S || 120);
+// Which events send an email, how often at most (per device and type), and what it says
+const ALERTS = {
+  leak:            { cooldown_s: 600,  subject: "Water leak detected - fan stopped",
+                     text: d => `The water sensor detected water${d.water_mv != null ? ` (${d.water_mv} mV)` : ""}. The gateway switched the fan OFF. Check the tray and keep water away from the electronics.` },
+  stop_pressed:    { cooldown_s: 60,   subject: "Stop button pressed - fan stopped",
+                     text: () => "Someone pressed the Stop button on the station. The fan stays OFF until the button is released." },
+  sensor_fault:    { cooldown_s: 600,  subject: "Sensor fault - fan stopped",
+                     text: d => `The gateway reported a sensor fault (${d.fault ?? "unknown"}). The fan is OFF for safety. Check the sensor wiring.` },
+  buffer_overflow: { cooldown_s: 1800, subject: "Gateway buffer full - some readings lost",
+                     text: d => `The gateway could not upload for a long time and its buffer (${d.capacity ?? "?"} readings) filled up. Check the Wi-Fi.` },
+  boot:            { cooldown_s: 300,  subject: "Gateway restarted",
+                     text: d => `The gateway restarted (reset reason ${d.reset_reason ?? "?"}), for example after a power loss, and is sending data again.` },
+  wifi_restored:   { cooldown_s: 300,  subject: "Gateway back online",
+                     text: d => `The gateway lost Wi-Fi for ${d.offline_s ?? "?"} s and is back online. Buffered readings are being uploaded.` },
+  gateway_offline: { cooldown_s: 0,    subject: "Gateway offline",
+                     text: d => `No data from the gateway for ${d.seconds ?? "?"} s. It may have lost power or Wi-Fi. The fan falls back to 30 % if it is still powered.` },
+  run_done:        { cooldown_s: 0,    subject: "Laundry is dry",
+                     text: d => `Run ${d.run_id} finished after ${d.minutes} min: the weight stopped falling. Final weight ${d.end_weight_g ?? "?"} g`
+                                + `${d.dry_est_g != null ? ` (estimated dry weight ${d.dry_est_g} g)` : ""}. The fan is off.` },
+  test:            { cooldown_s: 0,    subject: "Test notification",
+                     text: () => "Test email from the Laundry Drying Station. Notifications are working." },
+};
+const lastAlert = new Map();                               // "device|type" → time of the last email
+
+async function sendEmail(subject, text) {
+  if (!BREVO_API_KEY || !ALERT_EMAIL_FROM || !ALERT_EMAIL_TO.length) return { ok: false, error: "email not configured" };
+  try {
+    const r = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ sender: { email: ALERT_EMAIL_FROM, name: "Laundry Drying Station" },
+                             to: ALERT_EMAIL_TO.map(email => ({ email })), subject, textContent: text }),
+      signal: AbortSignal.timeout(10000),
+    });
+    return r.ok ? { ok: true, status: r.status } : { ok: false, status: r.status, error: (await r.text()).slice(0, 200) };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+// Send the alert for an event type (if it has one and isn't in its cooldown). Never throws.
+async function notify(deviceId, type, detail = {}) {
+  const a = ALERTS[type];
+  if (!a) return null;
+  const key = `${deviceId}|${type}`, now = Date.now();
+  if (a.cooldown_s && now - (lastAlert.get(key) || 0) < a.cooldown_s * 1000) return null;
+  lastAlert.set(key, now);
+  const subject = `[Drying station] ${a.subject}`;
+  const result = await sendEmail(subject, `${a.text(detail || {})}\n\nDevice: ${deviceId}\nTime: ${new Date().toLocaleString("en-GB", { timeZone: "Asia/Bangkok" })} (Bangkok)`);
+  if (!result.ok) console.warn(`notify ${type} failed: ${result.error || result.status}`);
+  try {   // log for the report (no addresses stored)
+    await db?.collection("notifications").insertOne({ device_id: deviceId, type, subject, ok: result.ok,
+      status: result.status ?? null, error: result.error ?? null, to_count: ALERT_EMAIL_TO.length, ts: new Date() });
+  } catch (e) { /* logging is best effort */ }
+  return result;
+}
+
+// Gateway offline watchdog: one email when a gateway goes quiet (flag kept in the DB, so a server restart
+// doesn't send it again); cleared when data comes back (the gateway then sends wifi_restored or boot).
+setInterval(async () => {
+  if (!db) return;
+  try {
+    const now = Date.now();
+    for (const dev of await db.collection("devices").find({}).toArray()) {
+      const quietS = dev.last_seen ? (now - new Date(dev.last_seen).getTime()) / 1000 : Infinity;
+      if (quietS > OFFLINE_ALERT_S && quietS < 24 * 3600 && !dev.offline_alerted) {
+        await db.collection("devices").updateOne({ device_id: dev.device_id }, { $set: { offline_alerted: true } });
+        await db.collection("events").insertOne({ device_id: dev.device_id, type: "gateway_offline",
+          detail: { seconds: Math.round(quietS) }, ts: new Date() });
+        notify(dev.device_id, "gateway_offline", { seconds: Math.round(quietS) });
+      } else if (quietS <= OFFLINE_ALERT_S && dev.offline_alerted) {
+        await db.collection("devices").updateOne({ device_id: dev.device_id }, { $set: { offline_alerted: false } });
+      }
+    }
+  } catch (e) { console.warn("offline watchdog:", e.message); }
+}, 60 * 1000);
 
 // ---------------------------------------------------------------- dry weight without weighing the dry shirt
 // Real use: the user just hangs a wet garment. The weight falls fast, then slower, and levels off at the
@@ -299,9 +383,10 @@ async function keepRunSpeed(deviceId, { force = false } = {}) {
   if (run.mode === "ai" && run.weight_stable?.stable) {   // AI run: dry → stop the fan and end the run
     const done = await finishRun(run, { reason: "auto: weight stable", source: "ai",
                                         notes: "auto-finished: weight stopped falling" });
-    await db.collection("events").insertOne({ device_id: deviceId, type: "run_done", ts: new Date(),
-      detail: { run_id: done.run_id, minutes: Math.round((done.end - new Date(done.start)) / 60000),
-                end_weight_g: done.end_weight_g, dry_est_g: done.dry_est_g ?? null } });
+    const detail = { run_id: done.run_id, minutes: Math.round((done.end - new Date(done.start)) / 60000),
+                     end_weight_g: done.end_weight_g, dry_est_g: done.dry_est_g ?? null };
+    await db.collection("events").insertOne({ device_id: deviceId, type: "run_done", ts: new Date(), detail });
+    notify(deviceId, "run_done", detail);
     return;
   }
   const cmd = await db.collection("commands").findOne({ device_id: deviceId });
@@ -436,6 +521,19 @@ app.post("/api/events", needDevice, needDb, async (req, res) => {
   }
   await db.collection("events").insertOne({ device_id, type: type.slice(0, 40), detail, ts: new Date() });
   res.json({ ok: true });
+  notify(device_id, type, detail);                        // email for leak / stop / fault / restart … (after replying)
+});
+
+// POST /api/notify/test   (x-dashboard-key) → sends a test email, for checking the setup (and for the video)
+app.post("/api/notify/test", needCommander, async (req, res) => {
+  const result = await notify(req.body?.device_id || "gw-01", "test");
+  res.status(result?.ok ? 200 : 502).json({ ok: !!result?.ok, ...(result || {}) });
+});
+
+// GET /api/notifications?limit=20 → what was emailed (for the dashboard / report)
+app.get("/api/notifications", needDb, async (req, res) => {
+  const limit = Math.min(Number(req.query.limit) || 20, 200);
+  res.json(await db.collection("notifications").find({}, { projection: { _id: 0 } }).sort({ ts: -1 }).limit(limit).toArray());
 });
 
 // ---------------------------------------------------------------- commands (dashboard / scripts / AI)

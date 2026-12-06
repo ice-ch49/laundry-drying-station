@@ -179,6 +179,17 @@
         <tbody id="evBody"><tr><td colspan="3" class="muted">—</td></tr></tbody></table>
     </div>
   </section>
+
+  <section class="card">
+    <h2>Email alerts</h2>
+    <div class="row" style="margin-bottom:8px">
+      <span class="muted">Leak, Stop button, sensor fault, gateway restart / offline / back online, and "laundry is dry" send an email.</span>
+      <button id="testEmail">Send test email</button>
+      <span class="muted" id="notifyMsg"></span>
+    </div>
+    <table><thead><tr><th>Time</th><th>Alert</th><th>Result</th></tr></thead>
+      <tbody id="notifBody"><tr><td colspan="3" class="muted">—</td></tr></tbody></table>
+  </section>
 </main>
 
 <script>
@@ -336,6 +347,11 @@ async function refreshSlow() {
       getJson(`/api/commands/log?device_id=${DEVICE}&limit=8`),
       getJson(`/api/events?device_id=${DEVICE}&limit=8`),
     ]);
+    getJson(`/api/notifications?limit=6`).then(n => {
+      $("notifBody").innerHTML = n.length ? n.map(x => `<tr><td>${time(x.ts)}</td><td>${esc(x.subject.replace("[Drying station] ", ""))}</td>`
+        + `<td>${x.ok ? `<span class="badge ok">sent</span>` : `<span class="badge bad">failed</span> <span class="muted">${esc(x.error || x.status || "")}</span>`}</td></tr>`).join("")
+        : `<tr><td colspan="3" class="muted">no alerts yet</td></tr>`;
+    }).catch(() => {});
     drawChart(rows);
     $("logBody").innerHTML = log.length ? log.map(c => {
       const a = c.ack;
@@ -457,6 +473,12 @@ $("runStart").onclick = async () => {
     $("runNotes").value = "";
     refreshRun(); refreshRunsTable(); refreshStatus();
   } catch (e) { $("runMsg").textContent = "Could not start: " + e.message; }
+};
+$("testEmail").onclick = async () => {
+  $("notifyMsg").textContent = "Sending…";
+  try { await postKey("/api/notify/test", { device_id: DEVICE }); $("notifyMsg").textContent = "Test email sent. Check the inbox."; }
+  catch (e) { $("notifyMsg").textContent = "Failed: " + e.message; }
+  refreshSlow();
 };
 $("runStop").onclick = async () => {
   if (!stopArmed) { stopArmed = true; $("runStop").textContent = "Click again to stop"; setTimeout(() => { stopArmed = false; $("runStop").textContent = "Stop run"; }, 4000); return; }
