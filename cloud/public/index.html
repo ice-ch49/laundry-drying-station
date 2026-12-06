@@ -68,7 +68,7 @@
   <section class="card">
     <h2>Latest values</h2>
     <div class="grid">
-      <div class="tile"><div class="label">Weight</div><div class="value" id="v_weight">—</div><div class="sub">grams</div></div>
+      <div class="tile"><div class="label">Weight</div><div class="value" id="v_weight">—</div><div class="sub" id="v_weight_sub">grams</div></div>
       <div class="tile"><div class="label">Temperature</div><div class="value" id="v_temp">—</div><div class="sub">°C</div></div>
       <div class="tile"><div class="label">Humidity</div><div class="value" id="v_rh">—</div><div class="sub">% RH</div></div>
       <div class="tile"><div class="label">Light</div><div class="value" id="v_lux">—</div><div class="sub">lux</div></div>
@@ -200,7 +200,8 @@ const time = t => t ? new Date(t).toLocaleTimeString() : "—";
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 let dashKey = "";
-let lastWeight = null, activeRun = null, stopArmed = false;
+let lastWeight = null, smoothWeight = null, activeRun = null, stopArmed = false;
+const curWeight = () => smoothWeight ?? lastWeight;     // 30 s median: ignores single glitched readings
 try { dashKey = localStorage.getItem("dashKey") || ""; } catch (e) {}
 $("dashKey").value = dashKey;
 $("saveKey").onclick = () => {
@@ -241,8 +242,9 @@ async function refreshStatus() {
     $("leakBadge").textContent = leak === true ? "WATER LEAK" : leak === false ? "water dry" : "water —";
 
     // tiles
-    $("v_weight").textContent = fmt(L.weight_g, 1);
     lastWeight = L.weight_g ?? null;
+    $("v_weight").textContent = fmt(curWeight(), 1);
+    $("v_weight_sub").textContent = smoothWeight != null ? `grams (30 s median · raw ${fmt(L.weight_g, 1)})` : "grams";
     $("v_temp").textContent = fmt(L.temp_c, 1);
     $("v_rh").textContent = fmt(L.rh, 1);
     $("v_lux").textContent = fmt(L.lux, 0);
@@ -353,6 +355,8 @@ async function refreshSlow() {
         : `<tr><td colspan="3" class="muted">no alerts yet</td></tr>`;
     }).catch(() => {});
     drawChart(rows);
+    const ws = [...rows].sort((a, b) => new Date(b.ts) - new Date(a.ts)).map(r => r.weight_g).filter(w => w != null).slice(0, 15);
+    if (ws.length) { ws.sort((a, b) => a - b); const h = ws.length >> 1; smoothWeight = ws.length % 2 ? ws[h] : (ws[h - 1] + ws[h]) / 2; }
     $("logBody").innerHTML = log.length ? log.map(c => {
       const a = c.ack;
       const st = !a ? `<span class="muted">no ack</span>` :
@@ -395,7 +399,7 @@ async function refreshRun() {
     ? `Run ${activeRun.run_id} holds the fan at ${activeRun.pwm_pct} %. A manual command only lasts 30 s; stop the run to take over.`
     : activeRun && activeRun.mode === "ai" ? `AI run ${activeRun.run_id}: the model picks the fan speed and ends the run when the weight stops falling. A manual command only lasts 30 s.` : "") + stableNote;
   if (!activeRun) return;
-  const R = activeRun, now = lastWeight;
+  const R = activeRun, now = curWeight();
   $("r_id").textContent = R.run_id;
   $("r_mode").textContent = `${R.mode}${R.garment ? " · " + R.garment : ""}`;
   $("r_time").textContent = dur(Date.now() - new Date(R.start));
@@ -455,16 +459,17 @@ $("runMode").onchange = () => {
 };
 
 $("useWeight").onclick = () => {
-  if (lastWeight == null) { $("runMsg").textContent = "No weight reading yet."; return; }
-  $("runDry").value = Number(lastWeight).toFixed(1);
-  $("runMsg").textContent = `Dry weight set to ${Number(lastWeight).toFixed(1)} g. Now wet the shirt, hang it, then Start run.`;
+  const w = curWeight();
+  if (w == null) { $("runMsg").textContent = "No weight reading yet."; return; }
+  $("runDry").value = Number(w).toFixed(1);
+  $("runMsg").textContent = `Dry weight set to ${Number(w).toFixed(1)} g (30 s median). Now wet the shirt, hang it, then Start run.`;
 };
 $("runStart").onclick = async () => {
   const mode = $("runMode").value, dryOptional = mode === "ai" || mode === "manual";
   const dry = $("runDry").value.trim() === "" ? null : Number($("runDry").value);
   if (dry == null && !dryOptional) { $("runMsg").textContent = "Training runs need the dry weight (weigh the shirt dry first)."; return; }
   if (dry != null && !(dry > 0)) { $("runMsg").textContent = "Dry weight must be a positive number."; return; }
-  if (dry != null && lastWeight != null && lastWeight <= dry) { $("runMsg").textContent = "The scale is not heavier than the dry weight — is the shirt wet and hanging?"; return; }
+  if (dry != null && curWeight() != null && curWeight() <= dry) { $("runMsg").textContent = "The scale is not heavier than the dry weight — is the shirt wet and hanging?"; return; }
   try {
     const j = await postKey("/api/runs/start", { device_id: DEVICE, garment: $("runGarment").value.trim(),
       dry_weight_g: dry, mode: $("runMode").value, notes: $("runNotes").value.trim(),

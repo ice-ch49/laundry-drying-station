@@ -375,10 +375,13 @@ async function issueCommand({ device_id, action, pwm_pct = null, source = "manua
 // ---------------------------------------------------------------- drying runs
 const activeRun = deviceId => db.collection("runs").findOne({ device_id: deviceId, active: true }, { projection: { _id: 0 } });
 
+// Median of the last 15 readings (~30 s): one glitched HX711 sample can't become the start/end weight
 async function latestWeight(deviceId) {
-  const r = await db.collection("readings").find({ device_id: deviceId, weight_g: { $ne: null } })
-    .sort({ received_at: -1, node_ms: -1 }).limit(1).next();
-  return r ? r.weight_g : null;
+  const rows = await db.collection("readings").find({ device_id: deviceId, weight_g: { $ne: null } },
+    { projection: { _id: 0, weight_g: 1 } }).sort({ received_at: -1, node_ms: -1 }).limit(15).toArray();
+  if (!rows.length) return null;
+  const v = rows.map(r => r.weight_g).sort((a, b) => a - b), h = v.length >> 1;
+  return +(v.length % 2 ? v[h] : (v[h - 1] + v[h]) / 2).toFixed(1);
 }
 
 // run-2026-11-24-a, -b, -c … (Bangkok date)
