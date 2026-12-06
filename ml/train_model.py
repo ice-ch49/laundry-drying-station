@@ -24,6 +24,7 @@ Run (from the repo folder):
   python ml/train_model.py                 # download runs + train + write ml/model.json
   python ml/train_model.py --offline       # reuse the CSVs already in ml/data/
   python ml/train_model.py --plot          # also save ml/plots/<run>.png (actual vs predicted)
+  Runs with "[skip]" in their notes (start or end notes) are left out of training.
 """
 import argparse
 import csv
@@ -243,7 +244,12 @@ def main():
     else:
         runs = download(args.api, args.data_dir)
 
-    train_runs = [r for r in runs if r.get("end") and str(r.get("mode", "")).startswith("fixed")]
+    # Runs whose notes contain "[skip]" (e.g. a test run, something touched the hanger) are left out
+    skipped = [r["run_id"] for r in runs if "[skip]" in str(r.get("notes", "")).lower()]
+    if skipped:
+        print(f"Skipping runs marked [skip]: {', '.join(skipped)}")
+    train_runs = [r for r in runs if r.get("end") and str(r.get("mode", "")).startswith("fixed")
+                  and r["run_id"] not in skipped]
     per_run = {}
     for r in train_runs:
         pts = per_minute(r, args.data_dir)
