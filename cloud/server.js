@@ -24,7 +24,8 @@ const MAX_BATCH = 500;                                    // max readings per PO
 const ONLINE_AFTER_S = 30;                                // gateway "online" if seen within 30 s
 const ACTIONS = ["start", "stop", "set_pwm"];
 const SOURCES = ["manual", "ai", "test"];
-const RUN_MODES = { "fixed-30": 30, "fixed-60": 60, "fixed-100": 100, "ai": null, "manual": null };
+// Fan levels for training runs: below ~50 % the fan moves almost no air over the garment
+const RUN_MODES = { "fixed-50": 50, "fixed-75": 75, "fixed-100": 100, "ai": null, "manual": null };
 const RENEW_WHEN_LEFT_S = 12;
 const AI_MIN_CHANGE_S = 60;                               // AI runs: change fan level at most once a minute
 
@@ -125,7 +126,7 @@ setInterval(async () => {
 // dry weight:  weight(t) ≈ dry + A·e^(−k·t).  Fitting that curve to the run's per-minute weights gives
 // the dry weight. "Dry" = the weight stopped falling (no dry weight needed for that at all).
 const LEARN_MIN = Number(process.env.AI_LEARN_MIN || 15);  // AI run, no dry weight: fixed speed first
-const LEARN_PWM = 60;
+const LEARN_PWM = 75;             // a trained level, in the middle of the range
 const FIT_EVERY_S = 60;          // refit at most once a minute per run
 const FIT_SKIP_MIN = 3;          // first minutes: load cell settling, garment still swinging
 const FIT_MIN_POINTS = 10;       // minutes of data before the first estimate
@@ -238,12 +239,23 @@ function aiDecide(run, reading) {
   }
   const water = reading.weight_g - dry;
   const fill = MODEL.feature_fill || {};
-  const options = MODEL.candidates_pwm.map(pwm => {
-    const x = { pwm_pct: pwm, water_left_g: Math.max(0, water),
-                rh: reading.rh ?? fill.rh, temp_c: reading.temp_c ?? fill.temp_c };
-    const rate = Math.max(MODEL.min_rate_gpm ?? 0.05,
+  const rh = reading.rh ?? fill.rh, temp = reading.temp_c ?? fill.temp_c;
+  const rateAt = (pwm, w) => {                              // the model: drying rate in g/min
+    const x = { pwm_pct: pwm, water_left_g: Math.max(0, w), rh, temp_c: temp };
+    return Math.max(MODEL.min_rate_gpm ?? 0.05,
       MODEL.intercept + MODEL.features.reduce((sum, f, i) => sum + MODEL.coef[i] * (x[f] ?? fill[f] ?? 0), 0));
-    const minutes = Math.max(0, water) / rate;
+  };
+  // Minutes to dry: step minute by minute, the rate falling as the water goes (same as
+  // simulate_minutes() in ml/train_model.py, so the tested accuracy is what the server really uses)
+  const endWater = dry * (MODEL.dry_threshold_pct ?? 2) / 100;
+  const simulateMinutes = pwm => {
+    let w = water, t = 0;
+    while (w > endWater && t < 24 * 60) { w -= rateAt(pwm, w); t += 1; }
+    return t;
+  };
+  const options = MODEL.candidates_pwm.map(pwm => {
+    const rate = rateAt(pwm, water);                        // rate right now (shown on the dashboard)
+    const minutes = simulateMinutes(pwm);
     const power = MODEL.power_w_by_pwm?.[String(pwm)] ?? pwm / 100;   // no INA219 data → PWM as a proxy
     return { pwm, rate: +rate.toFixed(3), minutes: Math.round(minutes), energy: +(power * minutes).toFixed(1) };
   });
@@ -631,7 +643,7 @@ app.get("/api/commands/log", needDb, async (req, res) => {
 
 // ---------------------------------------------------------------- drying run routes
 // POST /api/runs/start   (x-dashboard-key or x-device-token)
-// { "device_id":"gw-01", "garment":"cotton T-shirt", "dry_weight_g":180, "mode":"fixed-60", "notes":"" }
+// { "device_id":"gw-01", "garment":"cotton T-shirt", "dry_weight_g":180, "mode":"fixed-75", "notes":"" }
 app.post("/api/runs/start", needCommander, needDb, async (req, res) => {
   const { device_id = "gw-01", garment = "", dry_weight_g, mode, notes = "", target_minutes = null } = req.body || {};
   if (!(mode in RUN_MODES)) {
