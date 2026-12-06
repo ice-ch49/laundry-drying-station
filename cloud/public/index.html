@@ -117,10 +117,10 @@
   <section class="card" id="runCard">
     <h2>Drying run</h2>
     <div id="runIdle">
-      <div class="muted" style="margin-bottom:8px">1) Hang the <b>dry</b> shirt → "Use current weight". 2) Wet it and hang it again. 3) Start run.</div>
+      <div class="muted" style="margin-bottom:8px"><b>Training (Fixed):</b> 1) Hang the <b>dry</b> shirt → "Use current weight". 2) Wet it and hang it again. 3) Start run.<br><b>AI:</b> just hang the wet shirt and Start run. Dry weight is optional: the system measures the drying curve first, then estimates it.</div>
       <div class="row" style="margin-bottom:8px">
         <input id="runGarment" placeholder="Garment (e.g. cotton T-shirt)" style="min-width:220px" aria-label="Garment">
-        <input type="number" id="runDry" min="1" step="0.1" placeholder="Dry weight g" style="width:120px" aria-label="Dry weight in grams">
+        <input type="number" id="runDry" min="1" step="0.1" placeholder="Dry weight g" style="width:130px" aria-label="Dry weight in grams">
         <button id="useWeight">Use current weight</button>
         <select id="runMode" aria-label="Run mode">
           <option value="fixed-30">Fixed 30 %</option>
@@ -373,9 +373,11 @@ async function refreshRun() {
   } catch (e) { return; }
   $("runIdle").style.display = activeRun ? "none" : "";
   $("runActive").style.display = activeRun ? "" : "none";
-  $("runHint").textContent = activeRun && activeRun.pwm_pct != null
+  const stableNote = activeRun && activeRun.mode !== "ai" && activeRun.weight_stable && activeRun.weight_stable.stable
+    ? ` Weight fell only ${activeRun.weight_stable.drop_g} g in ${activeRun.weight_stable.over_min} min — looks dry, you can stop the run.` : "";
+  $("runHint").textContent = (activeRun && activeRun.pwm_pct != null
     ? `Run ${activeRun.run_id} holds the fan at ${activeRun.pwm_pct} %. A manual command only lasts 30 s; stop the run to take over.`
-    : activeRun && activeRun.mode === "ai" ? `AI run ${activeRun.run_id}: the model picks the fan speed. A manual command only lasts 30 s.` : "";
+    : activeRun && activeRun.mode === "ai" ? `AI run ${activeRun.run_id}: the model picks the fan speed and ends the run when the weight stops falling. A manual command only lasts 30 s.` : "") + stableNote;
   if (!activeRun) return;
   const R = activeRun, now = lastWeight;
   $("r_id").textContent = R.run_id;
@@ -384,15 +386,19 @@ async function refreshRun() {
   $("r_since").textContent = `since ${time(R.start)}`;
   $("r_now").textContent = now == null ? "—" : `${fmt(now, 1)} g`;
   $("r_start").textContent = R.start_weight_g == null ? "start —" : `start ${fmt(R.start_weight_g, 1)} g`;
-  $("r_water").textContent = now == null ? "—" : `${fmt(Math.max(0, now - R.dry_weight_g), 1)} g`;
-  $("r_dry").textContent = `dry ${fmt(R.dry_weight_g, 1)} g`;
+  const measured = R.dry_weight_g != null, dry = measured ? R.dry_weight_g : R.dry_est_g;
+  $("r_water").textContent = now == null || dry == null ? (dry == null ? "measuring…" : "—")
+    : `${measured ? "" : "≈ "}${fmt(Math.max(0, now - dry), 1)} g`;
+  $("r_dry").textContent = measured
+    ? `dry ${fmt(R.dry_weight_g, 1)} g` + (R.dry_est_g != null ? ` · curve ≈ ${fmt(R.dry_est_g, 1)} g` : "")
+    : R.dry_est_g != null ? `dry ≈ ${fmt(R.dry_est_g, 1)} g (from the drying curve)` : "dry weight: learning from the curve…";
   const A = R.ai_last;
   $("r_ai").innerHTML = R.mode !== "ai" ? "" : !A ? "AI: waiting for the first decision…"
     : `<b>AI chose ${A.pwm} %</b> — ${esc(A.reason)}`
       + (A.predicted_min != null ? ` · predicts ${A.predicted_min} min to dry` : "")
       + (R.target_minutes ? ` · target ${R.target_minutes} min (${Math.max(0, A.remaining_min ?? 0)} min left)` : "")
-      + ` · <span class="muted">options: ${A.options.map(o => `${o.pwm}% ≈ ${o.minutes} min`).join(", ")}</span>`;
-  const startWater = (R.start_weight_g ?? NaN) - R.dry_weight_g;
+      + (A.options && A.options.length ? ` · <span class="muted">options: ${A.options.map(o => `${o.pwm}% ≈ ${o.minutes} min`).join(", ")}</span>` : "");
+  const startWater = (R.start_weight_g ?? NaN) - (dry ?? NaN);
   $("r_pct").textContent = now == null || !(startWater > 0) ? "—"
     : `${fmt(Math.min(100, Math.max(0, (R.start_weight_g - now) / startWater * 100)), 0)} %`;
 }
@@ -438,9 +444,11 @@ $("useWeight").onclick = () => {
   $("runMsg").textContent = `Dry weight set to ${Number(lastWeight).toFixed(1)} g. Now wet the shirt, hang it, then Start run.`;
 };
 $("runStart").onclick = async () => {
-  const dry = Number($("runDry").value);
-  if (!(dry > 0)) { $("runMsg").textContent = "Enter the dry weight first (weigh the shirt dry)."; return; }
-  if (lastWeight != null && lastWeight <= dry) { $("runMsg").textContent = "The scale is not heavier than the dry weight — is the shirt wet and hanging?"; return; }
+  const mode = $("runMode").value, dryOptional = mode === "ai" || mode === "manual";
+  const dry = $("runDry").value.trim() === "" ? null : Number($("runDry").value);
+  if (dry == null && !dryOptional) { $("runMsg").textContent = "Training runs need the dry weight (weigh the shirt dry first)."; return; }
+  if (dry != null && !(dry > 0)) { $("runMsg").textContent = "Dry weight must be a positive number."; return; }
+  if (dry != null && lastWeight != null && lastWeight <= dry) { $("runMsg").textContent = "The scale is not heavier than the dry weight — is the shirt wet and hanging?"; return; }
   try {
     const j = await postKey("/api/runs/start", { device_id: DEVICE, garment: $("runGarment").value.trim(),
       dry_weight_g: dry, mode: $("runMode").value, notes: $("runNotes").value.trim(),

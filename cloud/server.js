@@ -2,6 +2,8 @@
 // Env vars (cloud/.env locally, Render → Environment in the cloud):
 //   DATABASE_URL, DEVICE_TOKEN, COMMAND_TTL_SECONDS, DASHBOARD_KEY, PORT (Render sets PORT itself)
 //   DNS_SERVERS (local laptop only, e.g. 8.8.8.8,1.1.1.1 — fixes "querySrv ECONNREFUSED")
+//   AI_LEARN_MIN (optional, default 15) — AI runs without a dry weight: minutes at a fixed speed
+//                 to measure the garment's drying curve before the AI takes over
 const dns = require("dns");
 require("dotenv").config();
 if (process.env.DNS_SERVERS) dns.setServers(process.env.DNS_SERVERS.split(","));
@@ -34,15 +36,124 @@ try {
   console.warn("No AI model (cloud/model.json) — AI runs are disabled until it is added");
 }
 
+// ---------------------------------------------------------------- dry weight without weighing the dry shirt
+// Real use: the user just hangs a wet garment. The weight falls fast, then slower, and levels off at the
+// dry weight:  weight(t) ≈ dry + A·e^(−k·t).  Fitting that curve to the run's per-minute weights gives
+// the dry weight. "Dry" = the weight stopped falling (no dry weight needed for that at all).
+const LEARN_MIN = Number(process.env.AI_LEARN_MIN || 15);  // AI run, no dry weight: fixed speed first
+const LEARN_PWM = 60;
+const FIT_EVERY_S = 60;          // refit at most once a minute per run
+const FIT_SKIP_MIN = 3;          // first minutes: load cell settling, garment still swinging
+const FIT_MIN_POINTS = 10;       // minutes of data before the first estimate
+const FIT_MIN_PROGRESS = 0.35;   // trust the fit once ≥ 35 % of the estimated water is gone
+const STABLE_WINDOW_MIN = 5;     // "dry" = weight fell less than STABLE_DROP_G over the last 5 min …
+const STABLE_DROP_G = 1.5;
+const STABLE_MIN_RUN_MIN = 20;   // … and the run is at least 20 min old
+const fitCache = new Map();      // run_id → time of the last fit
+
+const median = v => { const a = [...v].sort((x, y) => x - y), h = a.length >> 1; return a.length % 2 ? a[h] : (a[h - 1] + a[h]) / 2; };
+
+// One median weight per minute since the run started
+async function minuteSeries(run) {
+  const rows = await db.collection("readings").find({ run_id: run.run_id, weight_g: { $ne: null } },
+    { projection: { _id: 0, ts: 1, weight_g: 1 } }).sort({ ts: 1 }).toArray();
+  const t0 = new Date(run.start).getTime(), buckets = new Map();
+  for (const r of rows) {
+    const m = Math.floor((new Date(r.ts).getTime() - t0) / 60000);
+    if (m < 0) continue;
+    if (!buckets.has(m)) buckets.set(m, []);
+    buckets.get(m).push(r.weight_g);
+  }
+  return [...buckets.entries()].sort((a, b) => a[0] - b[0]).map(([m, ws]) => ({ m, w: median(ws) }));
+}
+
+// Fit weight = dry + A·e^(−k·m): try k on a grid, solve dry and A by least squares, keep the best
+function fitDryCurve(series) {
+  const pts = series.filter(p => p.m >= FIT_SKIP_MIN);
+  if (pts.length < FIT_MIN_POINTS) return null;
+  const n = pts.length;
+  let best = null;
+  for (let i = 0; i <= 80; i++) {
+    const k = 0.002 * Math.pow(250, i / 80);                 // 0.002 … 0.5 per minute
+    let sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (const p of pts) { const x = Math.exp(-k * p.m); sx += x; sy += p.w; sxx += x * x; sxy += x * p.w; }
+    const den = n * sxx - sx * sx;
+    if (Math.abs(den) < 1e-12) continue;
+    const A = (n * sxy - sx * sy) / den, D = (sy - A * sx) / n;
+    if (!(A > 0)) continue;
+    let sse = 0;
+    for (const p of pts) { const e = p.w - (D + A * Math.exp(-k * p.m)); sse += e * e; }
+    if (!best || sse < best.sse) best = { i, k, A, D, sse };
+  }
+  if (!best) return null;
+  // Trust the estimate only when the curve has really started to bend:
+  //  - k not stuck at the lowest grid value (that means "still a straight line")
+  //  - a plausible garment: wet weight 1.15–3 × dry weight
+  //  - at least FIT_MIN_PROGRESS of the (estimated) water already gone, so it isn't a long extrapolation
+  const first = pts[0].w, last = pts[n - 1].w;
+  const progress = first > best.D ? (first - last) / (first - best.D) : 0;
+  const ok = best.i > 0 && best.D > 0 && best.D <= last && best.D >= first / 3 && best.D <= first / 1.15
+             && progress >= FIT_MIN_PROGRESS;
+  return { ok, dry_g: +best.D.toFixed(1), k: +best.k.toFixed(4), rmse_g: +Math.sqrt(best.sse / n).toFixed(2),
+           minutes: n, progress: +progress.toFixed(2) };
+}
+
+// Has the weight stopped falling?
+function weightStable(series) {
+  if (!series.length) return null;
+  const last = series[series.length - 1].m;
+  if (last < STABLE_MIN_RUN_MIN) return null;
+  const avg = (a, b) => { const v = series.filter(p => p.m >= a && p.m <= b).map(p => p.w);
+                          return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
+  const before = avg(last - STABLE_WINDOW_MIN - 1, last - STABLE_WINDOW_MIN + 1), now = avg(last - 1, last);
+  if (before == null || now == null) return null;
+  return { drop_g: +(before - now).toFixed(1), over_min: STABLE_WINDOW_MIN, stable: before - now < STABLE_DROP_G };
+}
+
+// Refit (at most once a minute) and save the estimate on the run
+async function updateDryEstimate(run, { force = false } = {}) {
+  if (!force && Date.now() - (fitCache.get(run.run_id) || 0) < FIT_EVERY_S * 1000) return run;
+  fitCache.set(run.run_id, Date.now());
+  const series = await minuteSeries(run);
+  const fit = fitDryCurve(series), st = weightStable(series);
+  const set = { dry_fit: fit ? { ...fit, at: new Date() } : null, weight_stable: st };
+  if (fit && fit.ok) set.dry_est_g = fit.dry_g;
+  await db.collection("runs").updateOne({ run_id: run.run_id }, { $set: set });
+  return { ...run, ...set };
+}
+
+// End a run (Stop run button, or an AI run that finished drying by itself)
+async function finishRun(run, { notes, stopFan = true, reason = "manual", source = "manual" } = {}) {
+  run = await updateDryEstimate(run, { force: true });       // final dry-weight estimate, for the report
+  const set = { active: false, end: new Date(), end_weight_g: await latestWeight(run.device_id), end_reason: reason };
+  if (typeof notes === "string" && notes.trim()) {
+    set.notes = [run.notes, notes.trim()].filter(Boolean).join(" · ").slice(0, 300);
+  }
+  await db.collection("runs").updateOne({ run_id: run.run_id }, { $set: set });
+  fitCache.delete(run.run_id);
+  if (stopFan) await issueCommand({ device_id: run.device_id, action: "stop", source });
+  return { ...run, ...set };
+}
+
 // Pick the fan level for an AI run.
 // Goal: finish drying by the run's target time using the least fan energy.
 // No target → least energy. Behind schedule → fastest level. Nearly dry → lowest level.
+// No measured dry weight → first LEARN_MIN minutes at LEARN_PWM to learn the curve, then use the estimate.
 function aiDecide(run, reading) {
   if (!MODEL || !reading || reading.weight_g == null) return null;
-  const water = reading.weight_g - run.dry_weight_g;
-  const fill = MODEL.feature_fill || {};
   const elapsedMin = (Date.now() - new Date(run.start).getTime()) / 60000;
   const remainingMin = run.target_minutes ? run.target_minutes - elapsedMin : null;
+  const measured = run.dry_weight_g != null;
+  const dry = measured ? run.dry_weight_g : run.dry_est_g ?? null;
+  if (!measured && (elapsedMin < LEARN_MIN || dry == null)) {
+    return { pwm: LEARN_PWM, phase: "learning", options: [], water_left_g: null, dry_g: null,
+             remaining_min: remainingMin == null ? null : Math.round(remainingMin),
+             reason: elapsedMin < LEARN_MIN
+               ? `learning this garment: fixed ${LEARN_PWM} % for the first ${LEARN_MIN} min to measure its drying curve`
+               : `still measuring the drying curve (fixed ${LEARN_PWM} %)` };
+  }
+  const water = reading.weight_g - dry;
+  const fill = MODEL.feature_fill || {};
   const options = MODEL.candidates_pwm.map(pwm => {
     const x = { pwm_pct: pwm, water_left_g: Math.max(0, water),
                 rh: reading.rh ?? fill.rh, temp_c: reading.temp_c ?? fill.temp_c };
@@ -52,8 +163,9 @@ function aiDecide(run, reading) {
     const power = MODEL.power_w_by_pwm?.[String(pwm)] ?? pwm / 100;   // no INA219 data → PWM as a proxy
     return { pwm, rate: +rate.toFixed(3), minutes: Math.round(minutes), energy: +(power * minutes).toFixed(1) };
   });
-  const base = { water_left_g: +water.toFixed(1), remaining_min: remainingMin == null ? null : Math.round(remainingMin), options };
-  if (water <= run.dry_weight_g * (MODEL.dry_threshold_pct ?? 2) / 100) {
+  const base = { phase: "ai", dry_g: dry, dry_source: measured ? "measured" : "estimated",
+                 water_left_g: +water.toFixed(1), remaining_min: remainingMin == null ? null : Math.round(remainingMin), options };
+  if (water <= dry * (MODEL.dry_threshold_pct ?? 2) / 100) {
     return { ...base, pwm: Math.min(...MODEL.candidates_pwm), reason: "nearly dry" };
   }
   const inTime = remainingMin == null ? options : options.filter(o => o.minutes <= remainingMin);
@@ -181,8 +293,17 @@ async function nextRunId() {
 // Fixed-speed run: keep the fan at the run's speed by renewing the command before it expires.
 // A manual command still wins for its 30 s; after that the run's speed comes back.
 async function keepRunSpeed(deviceId, { force = false } = {}) {
-  const run = await activeRun(deviceId);
+  let run = await activeRun(deviceId);
   if (!run) return;
+  run = await updateDryEstimate(run);                     // every run: dry-weight estimate + "stopped falling?"
+  if (run.mode === "ai" && run.weight_stable?.stable) {   // AI run: dry → stop the fan and end the run
+    const done = await finishRun(run, { reason: "auto: weight stable", source: "ai",
+                                        notes: "auto-finished: weight stopped falling" });
+    await db.collection("events").insertOne({ device_id: deviceId, type: "run_done", ts: new Date(),
+      detail: { run_id: done.run_id, minutes: Math.round((done.end - new Date(done.start)) / 60000),
+                end_weight_g: done.end_weight_g, dry_est_g: done.dry_est_g ?? null } });
+    return;
+  }
   const cmd = await db.collection("commands").findOne({ device_id: deviceId });
   const leftS = cmd ? (cmd.expires_at.getTime() - Date.now()) / 1000 : -1;
   const isRunCmd = cmd && cmd.run_id === run.run_id;
@@ -418,8 +539,12 @@ app.post("/api/runs/start", needCommander, needDb, async (req, res) => {
   if (!(mode in RUN_MODES)) {
     return res.status(400).json({ ok: false, error: `mode must be one of ${Object.keys(RUN_MODES).join(", ")}` });
   }
-  if (typeof dry_weight_g !== "number" || !(dry_weight_g > 0)) {
-    return res.status(400).json({ ok: false, error: "dry_weight_g must be a positive number (weigh the shirt dry first)" });
+  // Fixed-speed (training) runs need the measured dry weight; AI and manual runs can estimate it
+  const dryOptional = mode === "ai" || mode === "manual";
+  if ((dry_weight_g != null || !dryOptional) && (typeof dry_weight_g !== "number" || !(dry_weight_g > 0))) {
+    return res.status(400).json({ ok: false, error: dryOptional
+      ? "dry_weight_g must be a positive number, or leave it out to estimate it"
+      : "dry_weight_g must be a positive number (weigh the shirt dry first — training runs need it)" });
   }
   if (mode === "ai" && !MODEL) {
     return res.status(400).json({ ok: false, error: "AI model not loaded — add cloud/model.json and redeploy" });
@@ -432,7 +557,7 @@ app.post("/api/runs/start", needCommander, needDb, async (req, res) => {
 
   const run = {
     run_id: await nextRunId(), device_id, active: true,
-    garment: String(garment).slice(0, 80), dry_weight_g, mode, pwm_pct: RUN_MODES[mode],
+    garment: String(garment).slice(0, 80), dry_weight_g: dry_weight_g ?? null, dry_est_g: null, mode, pwm_pct: RUN_MODES[mode],
     notes: String(notes).slice(0, 300),
     start: new Date(), start_weight_g: await latestWeight(device_id),
     end: null, end_weight_g: null,
@@ -453,13 +578,7 @@ app.post("/api/runs/stop", needCommander, needDb, async (req, res) => {
   const { device_id = "gw-01", stop_fan = true, notes } = req.body || {};
   const run = await activeRun(device_id);
   if (!run) return res.status(404).json({ ok: false, error: "no active run" });
-  const set = { active: false, end: new Date(), end_weight_g: await latestWeight(device_id) };
-  if (typeof notes === "string" && notes.trim()) {
-    set.notes = [run.notes, notes.trim()].filter(Boolean).join(" · ").slice(0, 300);
-  }
-  await db.collection("runs").updateOne({ run_id: run.run_id }, { $set: set });
-  if (stop_fan) await issueCommand({ device_id, action: "stop", source: "manual" });
-  res.json({ ok: true, run: { ...run, ...set } });
+  res.json({ ok: true, run: await finishRun(run, { notes, stopFan: stop_fan, reason: "manual" }) });
 });
 
 // GET /api/runs?device_id=gw-01&limit=20   → newest first, with reading counts

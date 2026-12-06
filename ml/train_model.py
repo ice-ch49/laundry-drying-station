@@ -9,6 +9,9 @@ What it does
   4. Tests it honestly with leave-one-run-out: train on all runs except one, predict the
      run it never saw, repeat for every run. Reports rate error and drying-time error.
   5. Trains the final model on all runs and writes ml/model.json.
+  6. Checks the dry-weight estimate used in real use (no dry weighing): fits
+     weight = dry + A*exp(-k*t) to each run's curve using the first 15 / 20 / 30 minutes
+     and the whole run, and compares the estimate with the dry weight you measured.
 
 How the server uses model.json (AI runs)
   Every ~20 s it tries each fan level the model was trained on, predicts
@@ -123,6 +126,66 @@ def per_minute(run, data_dir):
     return out
 
 
+def fit_dry_curve(series, skip_min=3, min_points=10):
+    """Same fit as the server: weight = dry + A*exp(-k*m). Returns dry estimate in g, or None."""
+    pts = [(m, w) for m, w in series if m >= skip_min]
+    if len(pts) < min_points:
+        return None
+    m = np.array([p[0] for p in pts], dtype=float)
+    w = np.array([p[1] for p in pts], dtype=float)
+    best = None
+    for i in range(81):
+        k = 0.002 * 250 ** (i / 80)
+        x = np.exp(-k * m)
+        A_mat = np.vstack([np.ones_like(x), x]).T
+        (D, A), *_ = np.linalg.lstsq(A_mat, w, rcond=None)
+        if A <= 0:
+            continue
+        sse = float(np.sum((w - (D + A * x)) ** 2))
+        if best is None or sse < best[0]:
+            best = (sse, i, D)
+    if best is None:
+        return None
+    D, first, last = best[2], w[0], w[-1]
+    progress = (first - last) / (first - D) if first > D else 0
+    if best[1] == 0 or not (0 < D <= last) or not (first / 3 <= D <= first / 1.15) or progress < 0.35:
+        return None      # curve hasn't bent enough yet: the server keeps learning instead of guessing
+    return float(D)
+
+
+def dry_fit_test(per_run):
+    """Estimated vs measured dry weight, using the first N minutes of each run."""
+    cut = [15, 20, 30, 45, None]
+    print("\nDry weight from the drying curve (what real use does — no dry weighing):")
+    print(f"  {'run':<20} {'measured':>9} " + " ".join(f"{('@' + str(c) + ' min') if c else 'whole run':>10}" for c in cut))
+    rows, errs = [], {c: [] for c in cut}
+    for rid, (run, pts) in per_run.items():
+        series = [(p["minute"], p["weight"]) for p in pts]
+        measured = float(run["dry_weight_g"])
+        est = {}
+        for c in cut:
+            part = series if c is None else [x for x in series if x[0] <= c]
+            e = fit_dry_curve(part)
+            est[c] = e
+            if e is not None:
+                errs[c].append(e - measured)
+        cells = " ".join(f"{(f'{est[c]:.0f} ({est[c] - measured:+.0f})' if est[c] is not None else '—'):>10}" for c in cut)
+        first_ok = next((c for c in range(10, int(series[-1][0]) + 1)
+                         if fit_dry_curve([x for x in series if x[0] <= c]) is not None), None)
+        print(f"  {rid:<20} {measured:>8.0f}g {cells}   trusted from min {first_ok if first_ok else '—'}")
+        rows.append({"run_id": rid, "measured_g": measured,
+                     "est_g": {("whole" if c is None else f"{c}min"): (round(est[c], 1) if est[c] is not None else None) for c in cut}})
+    summary = {}
+    for c in cut:
+        key = "whole" if c is None else f"{c}min"
+        if errs[c]:
+            a = np.abs(errs[c])
+            summary[key] = {"runs": len(a), "mean_abs_err_g": round(float(a.mean()), 1),
+                            "max_abs_err_g": round(float(a.max()), 1)}
+            print(f"  using {key:<6}: mean |error| {a.mean():.1f} g, max {a.max():.1f} g ({len(a)} runs)")
+    return {"runs": rows, "summary": summary}
+
+
 def matrix(points, fill):
     X = np.array([[p[f] if p[f] is not None else fill[f] for f in FEATURES] for p in points], dtype=float)
     y = np.array([p["rate_gpm"] for p in points], dtype=float)
@@ -206,6 +269,8 @@ def main():
     else:
         print("\nOnly 1 run: skipping the leave-one-run-out test (need 2+).")
 
+    dry_test = dry_fit_test(per_run)
+
     # ---- final model on all runs
     b0, b = fit(all_pts, fill)
     power = {}
@@ -232,6 +297,7 @@ def main():
         "dry_threshold_pct": DRY_THRESHOLD_PCT,
         "trained_runs": list(per_run),
         "test": results,
+        "dry_fit_test": dry_test,
     }
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(model, f, indent=2)
