@@ -4,6 +4,8 @@
 //   DNS_SERVERS (local laptop only, e.g. 8.8.8.8,1.1.1.1 — fixes "querySrv ECONNREFUSED")
 //   BREVO_API_KEY, ALERT_EMAIL_FROM, ALERT_EMAIL_TO (comma-separated) — email alerts (M6) via Brevo's HTTP API
 //                 (Render's free plan blocks SMTP ports, so no SMTP). OFFLINE_ALERT_S (default 120).
+//   WEIGHT_SCALE (optional, default 1) — multiplies every weight from the gateway (load cell calibration
+//                 fix in the cloud: real grams ÷ shown grams). The raw value is kept as weight_raw_g.
 //   AI_LEARN_MIN (optional, default 15) — AI runs without a dry weight: minutes at a fixed speed
 //                 to measure the garment's drying curve before the AI takes over
 const dns = require("dns");
@@ -20,6 +22,8 @@ const PORT = process.env.PORT || 3000;
 const DEVICE_TOKEN = process.env.DEVICE_TOKEN;
 const DASHBOARD_KEY = process.env.DASHBOARD_KEY;          // lets the dashboard send commands
 const COMMAND_TTL_SECONDS = Number(process.env.COMMAND_TTL_SECONDS || 30);
+const WEIGHT_SCALE = Number(process.env.WEIGHT_SCALE) > 0 ? Number(process.env.WEIGHT_SCALE) : 1;
+console.log(`Weight scale: ×${WEIGHT_SCALE}`);
 const MAX_BATCH = 500;                                    // max readings per POST
 const ONLINE_AFTER_S = 30;                                // gateway "online" if seen within 30 s
 const ACTIONS = ["start", "stop", "set_pwm"];
@@ -471,7 +475,8 @@ app.post("/api/readings", needDevice, needDb, async (req, res) => {
       seq: r.seq, node_ms: r.node_ms,
       ts: num(r.gw_epoch_ms) ? new Date(r.gw_epoch_ms) : now,
       received_at: now,
-      weight_g: num(r.weight_g), temp_c: num(r.temp_c), rh: num(r.rh),
+      weight_g: num(r.weight_g) == null ? null : +(num(r.weight_g) * WEIGHT_SCALE).toFixed(1),
+      weight_raw_g: num(r.weight_g), temp_c: num(r.temp_c), rh: num(r.rh),
       lux: num(r.lux), fan_v: num(r.fan_v), fan_ma: num(r.fan_ma),
       fan_on: bool(r.fan_on), pwm_pct: num(r.pwm_pct),
       fan_level: typeof r.fan_level === "string" ? r.fan_level : null,   // older gateway / simulator
