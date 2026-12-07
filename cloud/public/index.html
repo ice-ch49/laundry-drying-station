@@ -72,7 +72,7 @@
       <div class="tile"><div class="label">Temperature</div><div class="value" id="v_temp">—</div><div class="sub">°C</div></div>
       <div class="tile"><div class="label">Humidity</div><div class="value" id="v_rh">—</div><div class="sub">% RH</div></div>
       <div class="tile"><div class="label">Light</div><div class="value" id="v_lux">—</div><div class="sub">lux</div></div>
-      <div class="tile"><div class="label">Fan power</div><div class="value" id="v_fan">—</div><div class="sub" id="v_fan_sub">V · mA</div></div>
+      <div class="tile"><div class="label">Fan power (est.)</div><div class="value" id="v_fan">—</div><div class="sub" id="v_fan_sub">ARCTIC datasheet</div></div>
       <div class="tile"><div class="label">Node sensors</div><div class="value" id="v_flags" style="font-size:15px">—</div><div class="sub" id="v_seq">seq —</div></div>
     </div>
   </section>
@@ -210,6 +210,16 @@ $("saveKey").onclick = () => {
   $("cmdMsg").textContent = dashKey ? "Key saved." : "Key cleared.";
 };
 
+// ARCTIC P12 PRO PST official PWM curve at 12 V: PWM % -> watts
+const P12_PRO_W = {5:0.216,10:0.264,15:0.312,20:0.372,25:0.444,30:0.528,35:0.588,40:0.719,45:0.816,50:0.960,
+  55:1.104,60:1.259,65:1.451,70:1.653,75:1.845,80:2.074,85:2.348,90:2.648,95:3.055,100:3.342};
+function fanWatts(on, pwm) {
+  if (on === false) return 0;
+  if (on == null || pwm == null) return null;
+  const p = Math.max(5, Math.min(100, Number(pwm)));
+  const lo = Math.floor(p / 5) * 5, hi = Math.min(100, lo + 5);
+  return P12_PRO_W[lo] + (P12_PRO_W[hi] - P12_PRO_W[lo]) * (p - lo) / 5;   // linear between 5 % points
+}
 async function getJson(url) {
   const r = await fetch(url, { cache: "no-store" });
   if (!r.ok) throw new Error(`${url} → HTTP ${r.status}`);
@@ -248,8 +258,10 @@ async function refreshStatus() {
     $("v_temp").textContent = fmt(L.temp_c, 1);
     $("v_rh").textContent = fmt(L.rh, 1);
     $("v_lux").textContent = fmt(L.lux, 0);
-    $("v_fan").textContent = L.fan_v == null ? "—" : `${fmt(L.fan_v, 2)} V`;
-    $("v_fan_sub").textContent = L.fan_ma == null ? "V · mA" : `${fmt(L.fan_ma, 0)} mA`;
+    // Fan power from the official ARCTIC P12 PRO curve (12 V) instead of the noisy INA219 voltage
+    const fanW = fanWatts(L.fan_on, L.pwm_pct);
+    $("v_fan").textContent = fanW == null ? "—" : `${fmt(fanW, 2)} W`;
+    $("v_fan_sub").textContent = fanW == null ? "ARCTIC datasheet" : L.fan_on ? `datasheet @ ${fmt(L.pwm_pct, 0)} % PWM` : "fan off";
     const f = L.flags ?? 0;
     $("v_flags").innerHTML = L.flags == null ? "—" :
       `SHT31 ${f & 1 ? "✓" : "✗"} · HX711 ${f & 2 ? "✓" : "✗"}`;
