@@ -24,6 +24,8 @@ Run (from the repo folder):
   python ml/train_model.py                 # download runs + train + write ml/model.json
   python ml/train_model.py --offline       # reuse the CSVs already in ml/data/
   python ml/train_model.py --plot          # also save ml/plots/<run>.png (actual vs predicted)
+  python ml/train_model.py --check         # ONLY check each run's data quality (+ plots), no training
+  python ml/train_model.py --power datasheet   # fan power from ARCTIC's official curve, not the INA219
   Runs with "[skip]" in their notes (start or end notes) are left out of training.
 """
 import argparse
@@ -42,6 +44,14 @@ DEFAULT_API = "https://laundry-api-g0l4.onrender.com"
 FEATURES = ["pwm_pct", "water_left_g", "rh", "temp_c"]   # model inputs, in this order
 SKIP_FIRST_MIN = 3        # first minutes: shirt still dripping / settling on the hanger
 RATE_WINDOW_MIN = 2       # rate at minute i uses minutes i-2 .. i+2
+SPIKE_WINDOW = 31         # readings (~1 min) for the rolling median used to find glitches
+SPIKE_MIN_G = 3.0         # a reading further than max(3 g, 5 x noise) from the rolling median is a glitch
+# ARCTIC P12 PRO, official PWM curve at 12.0 V (ARCTIC test report 20241231, power in W by PWM %).
+# Used for fan power when the INA219 is not fitted or its readings are missing (--power datasheet forces it).
+P12_PRO_W = {5: 0.216, 10: 0.264, 15: 0.312, 20: 0.372, 25: 0.444, 30: 0.528, 35: 0.588, 40: 0.719,
+             45: 0.816, 50: 0.960, 55: 1.104, 60: 1.259, 65: 1.451, 70: 1.653, 75: 1.845, 80: 2.074,
+             85: 2.348, 90: 2.648, 95: 3.055, 100: 3.342}
+NOMINAL_FAN_V = 12.0      # used when the INA219 voltage reading is clearly wrong (< 5 V)
 STABLE_WINDOW_MIN, STABLE_DROP_G, STABLE_MIN_RUN_MIN = 10, 1.0, 20   # same "dry" rule as the server
 MIN_RATE_GPM = 0.05       # never predict slower than this (avoids dividing by ~0)
 DRY_THRESHOLD_PCT = 2.0   # "dry" = water left below 2 % of the dry weight
@@ -79,10 +89,28 @@ def num(v):
         return None
 
 
-def per_minute(run, data_dir):
-    """One dict per minute of the run, with the drying rate."""
+def clean_weights(rows):
+    """Remove single-reading weight glitches (HX711 bit errors, electrical noise from the fan wiring).
+    Each reading is compared with the median of the ~1 minute around it; readings far from it are dropped.
+    Returns (kept rows, number removed, noise in g after cleaning)."""
+    w = [r[1] for r in rows]
+    n, h = len(w), SPIKE_WINDOW // 2
+    roll = [statistics.median(w[max(0, i - h):i + h + 1]) for i in range(n)]
+    resid = [w[i] - roll[i] for i in range(n)]
+    mad = statistics.median(abs(x) for x in resid) * 1.4826 if n else 0.0
+    limit = max(SPIKE_MIN_G, 5 * mad)
+    kept = [rows[i] for i in range(n) if abs(resid[i]) <= limit]
+    k_resid = [resid[i] for i in range(n) if abs(resid[i]) <= limit]
+    noise = statistics.pstdev(k_resid) if len(k_resid) > 1 else 0.0
+    return kept, n - len(kept), noise
+
+
+def per_minute(run, data_dir, quality=None):
+    """One dict per minute of the run, with the drying rate. Fills `quality` (dict) if given."""
     path = os.path.join(data_dir, f"{run['run_id']}.csv")
+    q = quality if quality is not None else {}
     if not os.path.exists(path):
+        q.update(status="BAD", problems=["CSV file missing"])
         return []
     dry = float(run["dry_weight_g"])
     rows = []
@@ -93,16 +121,26 @@ def per_minute(run, data_dir):
                 continue
             ts = datetime.fromisoformat(r["ts"].replace("Z", "+00:00"))
             fan_w = None
+            # INA219 on the fan's negative side reads ~0 V: fall back to the adapter's nominal 12 V
             if num(r["fan_v"]) is not None and num(r["fan_ma"]) is not None:
-                fan_w = num(r["fan_v"]) * num(r["fan_ma"]) / 1000.0
+                v = num(r["fan_v"])
+                fan_w = (v if v >= 5 else NOMINAL_FAN_V) * num(r["fan_ma"]) / 1000.0
             rows.append((ts, w, num(r["pwm_pct"]), num(r["rh"]), num(r["temp_c"]), fan_w))
+    q.update(readings=len(rows))
     if len(rows) < 60:
+        q.update(status="BAD", problems=[f"only {len(rows)} usable readings"])
         return []
+    rows, removed, noise = clean_weights(rows)
+    q.update(glitches=removed, glitch_pct=round(100 * removed / max(1, q["readings"]), 1), noise_g=round(noise, 2))
 
     t0 = rows[0][0]
     buckets = {}
     for ts, *vals in rows:
         buckets.setdefault(int((ts - t0).total_seconds() // 60), []).append(vals)
+
+    def mean(vals, i):          # fan current comes in pulses: energy needs the average, not the median
+        v = [x[i] for x in vals if x[i] is not None]
+        return statistics.fmean(v) if v else None
 
     def med(vals, i):
         v = [x[i] for x in vals if x[i] is not None]
@@ -112,7 +150,7 @@ def per_minute(run, data_dir):
     for m in sorted(buckets):
         b = buckets[m]
         minutes.append({"minute": m, "weight": med(b, 0), "pwm_pct": med(b, 1),
-                        "rh": med(b, 2), "temp_c": med(b, 3), "fan_w": med(b, 4)})
+                        "rh": med(b, 2), "temp_c": med(b, 3), "fan_w": mean(b, 4)})
     # A run left on after the shirt was dry (e.g. overnight) would add hours of flat weight and
     # make "actual drying time" wrong: cut it where the weight stopped falling (server's rule)
     for i, x in enumerate(minutes):
@@ -126,8 +164,13 @@ def per_minute(run, data_dir):
                 print(f"  {run['run_id']}: weight stable from minute {m} -> using minutes 0-{m} "
                       f"(dropped {len(minutes) - i - 1} flat minutes)")
             minutes = minutes[:i + 1]
+            q["dry_at_min"] = m
             break
     by_min = {x["minute"]: x for x in minutes}
+    q["minutes"] = minutes[-1]["minute"] if minutes else 0
+    q["water_start_g"] = round(minutes[0]["weight"] - dry, 1) if minutes else None
+    tail = [x["weight"] for x in minutes if x["minute"] >= q["minutes"] - 10]
+    q["last10_drop_g"] = round(tail[0] - tail[-1], 1) if len(tail) > 1 else None
 
     out = []
     k = RATE_WINDOW_MIN
@@ -139,7 +182,8 @@ def per_minute(run, data_dir):
         if x["pwm_pct"] is None:
             continue
         out.append({**x, "run_id": run["run_id"], "water_left_g": x["weight"] - dry, "rate_gpm": rate})
-    return out
+    judge_quality(q)
+    return out if q["status"] != "BAD" else []
 
 
 def fit_dry_curve(series, skip_min=3, min_points=10):
@@ -202,6 +246,79 @@ def dry_fit_test(per_run):
     return {"runs": rows, "summary": summary}
 
 
+MIN_WATER_G = 5.0          # absolute floor for the water in a run
+WATER_NOISE_RATIO = 6      # water must be at least this many times the weight noise
+
+
+def judge_quality(q):
+    """OK / WARN / BAD for one run, with reasons. BAD runs are left out of training."""
+    bad, warn = [], []
+    # Enough water to see the drying curve above the scale noise: at least ~6x the noise (and 5 g).
+    # Small cloths (5-10 g dry) pass when soaked well; per-minute averaging cuts the noise ~5x more.
+    w = q.get("water_start_g")
+    need = max(MIN_WATER_G, round(WATER_NOISE_RATIO * (q.get("noise_g") or 0), 1))
+    if w is None or w < need:
+        bad.append(f"too little water ({w} g; need >= {need} g = {WATER_NOISE_RATIO}x noise: soak more, wring less)")
+    elif w < 20:
+        warn.append(f"small amount of water ({w} g): usable, more water gives a cleaner curve")
+    if q.get("glitch_pct", 0) > 40:
+        bad.append(f"{q['glitch_pct']} % of readings were glitches (check the 12 V / HX711 wiring)")
+    elif q.get("glitch_pct", 0) > 10:
+        warn.append(f"{q['glitch_pct']} % glitches removed")
+    if q.get("noise_g", 0) > 5:
+        bad.append(f"weight noise {q['noise_g']} g after cleaning (swinging or electrical noise)")
+    elif q.get("noise_g", 0) > 2:
+        warn.append(f"weight noise {q['noise_g']} g")
+    if q.get("minutes", 0) < 8:
+        bad.append(f"only {q.get('minutes', 0)} minutes long")
+    elif q.get("minutes", 0) < 15:
+        warn.append(f"short run ({q.get('minutes', 0)} min): few points per run")
+    if "dry_at_min" not in q and (q.get("last10_drop_g") or 0) > 3:
+        warn.append(f"still drying when stopped (lost {q['last10_drop_g']} g in the last 10 min)")
+    q["problems"] = q.get("problems", []) + bad + warn
+    q["status"] = "BAD" if bad or q.get("status") == "BAD" else ("WARN" if warn else "OK")
+    return q
+
+
+def print_quality(table):
+    print("\nData check per run (BAD runs are left out; WARN runs are used):")
+    print(f"  {'run':<20} {'mode':<10} {'status':<6} {'water':>7} {'minutes':>8} {'glitches':>9} {'noise':>7}  notes")
+    for rid, (run, q) in table.items():
+        water = f"{q['water_start_g']:.0f} g" if q.get("water_start_g") is not None else "—"
+        print(f"  {rid:<20} {run.get('mode', ''):<10} {q.get('status', '?'):<6} {water:>7} {q.get('minutes', 0):>8} "
+              f"{str(q.get('glitch_pct', '—')) + ' %':>9} {str(q.get('noise_g', '—')) + ' g':>7}  "
+              f"{'; '.join(q.get('problems', [])) or 'clean'}")
+
+
+def plot_check(run, data_dir, pts):
+    """Raw readings vs the cleaned per-minute weight, to see a run's quality at a glance."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    os.makedirs(os.path.join(HERE, "plots"), exist_ok=True)
+    t, w = [], []
+    with open(os.path.join(data_dir, f"{run['run_id']}.csv"), newline="", encoding="utf-8") as f:
+        rows = [r for r in csv.DictReader(f) if num(r["weight_g"]) is not None]
+    if not rows:
+        return
+    t0 = datetime.fromisoformat(rows[0]["ts"].replace("Z", "+00:00"))
+    for r in rows:
+        t.append((datetime.fromisoformat(r["ts"].replace("Z", "+00:00")) - t0).total_seconds() / 60)
+        w.append(num(r["weight_g"]))
+    plt.figure(figsize=(8, 4))
+    plt.plot(t, w, ".", ms=2, alpha=.35, label="raw readings")
+    if pts:
+        plt.plot([p["minute"] for p in pts], [p["weight"] for p in pts], "-", lw=2, label="cleaned (used)")
+        lo, hi = min(p["weight"] for p in pts), max(p["weight"] for p in pts)
+        pad = max(5, (hi - lo) * 0.3)
+        plt.ylim(lo - pad, hi + pad)
+    plt.axhline(float(run["dry_weight_g"]), ls=":", c="gray", label="dry weight")
+    plt.xlabel("minutes"); plt.ylabel("weight (g)"); plt.title(f"{run['run_id']} · {run.get('mode', '')}")
+    plt.legend(); plt.grid(alpha=.3); plt.tight_layout()
+    plt.savefig(os.path.join(HERE, "plots", f"check_{run['run_id']}.png"), dpi=120)
+    plt.close()
+
+
 def matrix(points, fill):
     X = np.array([[p[f] if p[f] is not None else fill[f] for f in FEATURES] for p in points], dtype=float)
     y = np.array([p["rate_gpm"] for p in points], dtype=float)
@@ -236,6 +353,10 @@ def main():
     ap.add_argument("--out", default=os.path.join(HERE, "model.json"))
     ap.add_argument("--offline", action="store_true", help="use CSVs already in --data-dir")
     ap.add_argument("--plot", action="store_true", help="save actual vs predicted plots to ml/plots/")
+    ap.add_argument("--power", choices=["auto", "datasheet"], default="auto",
+                    help="fan power per level: auto = INA219 if measured, else the ARCTIC datasheet; datasheet = always")
+    ap.add_argument("--check", action="store_true",
+                    help="only check each run's data quality and save ml/plots/check_<run>.png; no training")
     args = ap.parse_args()
 
     if args.offline:
@@ -250,13 +371,22 @@ def main():
         print(f"Skipping runs marked [skip]: {', '.join(skipped)}")
     train_runs = [r for r in runs if r.get("end") and str(r.get("mode", "")).startswith("fixed")
                   and r["run_id"] not in skipped]
-    per_run = {}
+    per_run, table = {}, {}
     for r in train_runs:
-        pts = per_minute(r, args.data_dir)
+        q = {}
+        pts = per_minute(r, args.data_dir, q)
+        table[r["run_id"]] = (r, q)
         if pts:
             per_run[r["run_id"]] = (r, pts)
-        else:
-            print(f"  skip {r['run_id']}: too few usable readings")
+        if args.check:
+            try:
+                plot_check(r, args.data_dir, pts)
+            except ImportError:
+                pass
+    print_quality(table)
+    if args.check:
+        print("\nPlots: ml/plots/check_<run>.png (raw dots vs the cleaned line the model uses).")
+        return
     if not per_run:
         sys.exit("No usable fixed-speed runs yet. Do some drying runs first.")
 
@@ -297,10 +427,20 @@ def main():
     power = {}
     for p in all_pts:
         if p["fan_w"] is not None:
-            power.setdefault(str(int(round(p["pwm_pct"] / 10) * 10)), []).append(p["fan_w"])
-    power_w = {k: round(float(np.median(v)), 3) for k, v in power.items() if len(v) >= 5}
-    levels = sorted({int(round(p["pwm_pct"] / 10) * 10) for p in all_pts})
-    counts = {lv: sum(1 for p in all_pts if int(round(p["pwm_pct"] / 10) * 10) == lv) for lv in levels}
+            power.setdefault(str(int(round(p["pwm_pct"] / 5) * 5)), []).append(p["fan_w"])
+    measured_w = {k: round(float(np.mean(v)), 3) for k, v in power.items() if len(v) >= 5}
+    levels = sorted({int(round(p["pwm_pct"] / 5) * 5) for p in all_pts})
+    power_w, power_src = {}, {}
+    for lv in levels:
+        k = str(lv)
+        if args.power == "auto" and k in measured_w and measured_w[k] > 0.05:
+            power_w[k], power_src[k] = measured_w[k], "INA219"
+        elif lv in P12_PRO_W:
+            power_w[k], power_src[k] = P12_PRO_W[lv], "datasheet"
+    print("\nFan power per level (W): " + ", ".join(
+        f"{k}% = {power_w[k]} ({power_src[k]}" + (f"; datasheet {P12_PRO_W.get(int(k))}" if power_src[k] == "INA219" else "") + ")"
+        for k in power_w))
+    counts = {lv: sum(1 for p in all_pts if int(round(p["pwm_pct"] / 5) * 5) == lv) for lv in levels}
     candidates = [lv for lv in levels if counts[lv] >= 20]   # only fan levels the model has really seen
 
     model = {
@@ -313,6 +453,7 @@ def main():
         "feature_fill": {k: round(v, 3) for k, v in fill.items()},
         "candidates_pwm": candidates,
         "power_w_by_pwm": power_w,
+        "power_source": power_src,
         "policy": "min_energy_within_target",
         "min_rate_gpm": MIN_RATE_GPM,
         "dry_threshold_pct": DRY_THRESHOLD_PCT,
@@ -325,7 +466,7 @@ def main():
 
     print(f"\nFinal model (all {len(per_run)} runs):")
     print(f"  rate = {b0:.4f} " + " ".join(f"{c:+.5f}*{n}" for c, n in zip(b, FEATURES)))
-    print(f"  fan power by PWM (W): {power_w or 'no INA219 data — server will use PWM as a proxy'}")
+    print(f"  fan power by PWM (W): {power_w}")
     print(f"  AI chooses between: {candidates} %")
     example = fill["water_left_g"]
     end_water = DRY_THRESHOLD_PCT / 100 * statistics.median(float(r["dry_weight_g"]) for r, _ in per_run.values())
