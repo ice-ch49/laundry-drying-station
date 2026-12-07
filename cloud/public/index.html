@@ -137,7 +137,7 @@
   <section class="card wide" data-panel="values" data-name="Latest values">
     <h2>Latest values</h2>
     <div class="grid">
-      <div class="tile"><div class="label">Weight</div><div class="value" id="v_weight">—</div><div class="sub" id="v_weight_sub">grams</div></div>
+      <div class="tile" id="weightTile" title="Click: switch live / 30 s median" style="cursor:pointer"><div class="label">Weight</div><div class="value" id="v_weight">—</div><div class="sub" id="v_weight_sub">grams</div></div>
       <div class="tile"><div class="label">Temperature</div><div class="value" id="v_temp">—</div><div class="sub">°C</div></div>
       <div class="tile"><div class="label">Humidity</div><div class="value" id="v_rh">—</div><div class="sub">% RH</div></div>
       <div class="tile"><div class="label">Light</div><div class="value" id="v_lux">—</div><div class="sub">lux</div></div>
@@ -266,6 +266,10 @@
   <div class="themes" id="themeList"></div>
   <h3>Accent colour</h3>
   <div class="row"><input type="color" id="accentPick" aria-label="Accent colour"><button id="accentReset">Theme default</button></div>
+  <h3>Weight display</h3>
+  <div class="seg" id="weightSeg">
+    <button data-v="median">30 s median (steady)</button><button data-v="live">Live (every 2 s)</button>
+  </div>
   <h3>Density</h3>
   <div class="seg" id="densitySeg">
     <button data-v="compact">Compact</button><button data-v="normal">Normal</button><button data-v="large">Large</button>
@@ -346,8 +350,12 @@ async function refreshStatus() {
 
     // tiles
     lastWeight = L.weight_g ?? null;
-    $("v_weight").textContent = fmt(curWeight(), 1);
-    $("v_weight_sub").textContent = smoothWeight != null ? `grams (30 s median · raw ${fmt(L.weight_g, 1)})` : "grams";
+    // big number: live (every 2 s) or smoothed (30 s median), chosen in Customize or by clicking the tile.
+    // "Use current weight" always takes the smoothed value, whatever is shown.
+    const live = layout?.weightView === "live";
+    $("v_weight").textContent = fmt(live ? L.weight_g : curWeight(), 1);
+    $("v_weight_sub").textContent = smoothWeight == null ? "grams"
+      : live ? `grams, live · 30 s median ${fmt(smoothWeight, 1)}` : `grams, 30 s median · live ${fmt(L.weight_g, 1)}`;
     $("v_temp").textContent = fmt(L.temp_c, 1);
     $("v_rh").textContent = fmt(L.rh, 1);
     $("v_lux").textContent = fmt(L.lux, 0);
@@ -621,7 +629,7 @@ setInterval(refreshSlow, 2000);
 window.addEventListener("resize", refreshSlow);
 
 // ===================== Customize: themes + layout (saved in this browser only) =====================
-let lastChartRows = [];
+var lastChartRows = [];   // var: read by refresh code defined above
 const THEMES = [
   { id: "auto",      name: "Auto",          sw: "linear-gradient(90deg,#f5f6f8 50%,#12151b 50%)" },
   { id: "light",     name: "Light",         sw: "#f5f6f8" },
@@ -637,12 +645,12 @@ const PANEL_DEFAULT = () => [...document.querySelectorAll("main > [data-panel]")
   ({ id: el.dataset.panel, show: true, wide: el.classList.contains("wide") }));
 const DEFAULT_LAYOUT = PANEL_DEFAULT();
 const LKEY = "dashLayout.v1";
-let layout = loadLayout();
+var layout = loadLayout();
 
 function loadLayout() {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(LKEY) || "null"); } catch (e) {}
-  const base = { theme: "auto", accent: "", density: "normal", cols: 2, fullWidth: false, panels: DEFAULT_LAYOUT };
+  const base = { theme: "auto", accent: "", density: "normal", cols: 2, fullWidth: false, weightView: "median", panels: DEFAULT_LAYOUT };
   if (!saved || typeof saved !== "object") return structuredClone(base);
   const known = new Set(DEFAULT_LAYOUT.map(p => p.id));
   const panels = (Array.isArray(saved.panels) ? saved.panels : []).filter(p => p && known.has(p.id))
@@ -653,7 +661,7 @@ function loadLayout() {
     accent: /^#[0-9a-f]{6}$/i.test(saved.accent || "") ? saved.accent : "",
     density: ["compact", "normal", "large"].includes(saved.density) ? saved.density : "normal",
     cols: [1, 2, 3].includes(saved.cols) ? saved.cols : 2,
-    fullWidth: !!saved.fullWidth, panels,
+    fullWidth: !!saved.fullWidth, weightView: saved.weightView === "live" ? "live" : "median", panels,
   };
 }
 function saveLayout() { try { localStorage.setItem(LKEY, JSON.stringify(layout)); } catch (e) {} }
@@ -680,7 +688,7 @@ function applyLayout() {
 function renderCustomizer() {
   $("themeList").innerHTML = THEMES.map(t =>
     `<button data-theme-id="${t.id}" aria-pressed="${layout.theme === t.id}"><span class="swatch" style="background:${t.sw}"></span>${t.name}</button>`).join("");
-  for (const [seg, val] of [["densitySeg", layout.density], ["colsSeg", String(layout.cols)]])
+  for (const [seg, val] of [["densitySeg", layout.density], ["colsSeg", String(layout.cols)], ["weightSeg", layout.weightView]])
     $(seg).querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === val));
   $("wideToggle").checked = layout.fullWidth;
   const cur = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
@@ -712,6 +720,8 @@ $("custBtn").onclick = () => openCust(!$("custPanel").classList.contains("open")
 $("custClose").onclick = () => openCust(false);
 document.addEventListener("keydown", e => { if (e.key === "Escape") openCust(false); });
 $("themeList").onclick = e => { const b = e.target.closest("[data-theme-id]"); if (b) update(() => { layout.theme = b.dataset.themeId; layout.accent = ""; }); };
+$("weightSeg").onclick = e => { const b = e.target.closest("button"); if (b) update(() => layout.weightView = b.dataset.v); };
+$("weightTile").onclick = () => update(() => layout.weightView = layout.weightView === "live" ? "median" : "live");
 $("densitySeg").onclick = e => { const b = e.target.closest("button"); if (b) update(() => layout.density = b.dataset.v); };
 $("colsSeg").onclick = e => { const b = e.target.closest("button"); if (b) update(() => layout.cols = Number(b.dataset.v)); };
 $("wideToggle").onchange = e => update(() => layout.fullWidth = e.target.checked);
