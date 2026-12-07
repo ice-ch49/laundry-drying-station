@@ -184,10 +184,10 @@
   <section class="card wide" id="runCard" data-panel="run" data-name="Drying run">
     <h2>Drying run</h2>
     <div id="runIdle">
-      <div class="muted" style="margin-bottom:8px"><b>Training (Fixed):</b> 1) Hang the <b>dry</b> shirt → "Use current weight". 2) Wet it and hang it again. 3) Start run.<br><b>AI:</b> just hang the wet shirt and Start run. Dry weight is optional: the system measures the drying curve first, then estimates it.</div>
+      <div class="muted" style="margin-bottom:8px"><b>Fixed and AI runs:</b> 1) Hang the <b>dry</b> shirt → "Use current weight". 2) Wet it and hang it again. 3) AI only: set "Dry within" minutes. 4) Start run.<br>The dry weight is required: the AI needs it to know how much water is left.</div>
       <div class="row" style="margin-bottom:8px">
         <input id="runGarment" placeholder="Garment (e.g. cotton T-shirt)" style="min-width:220px" aria-label="Garment">
-        <input type="number" id="runDry" min="1" step="0.1" placeholder="Dry weight g" style="width:130px" aria-label="Dry weight in grams">
+        <input type="number" id="runDry" min="1" step="0.1" placeholder="Dry weight g *" style="width:130px" aria-label="Dry weight in grams">
         <button id="zeroScale" title="Empty hanger → this weight becomes 0 g">Zero scale</button>
         <button id="useWeight">Use current weight</button>
         <select id="runMode" aria-label="Run mode">
@@ -591,9 +591,9 @@ $("useWeight").onclick = () => {
   $("runMsg").textContent = `Dry weight set to ${Number(w).toFixed(1)} g (30 s median). Now wet the shirt, hang it, then Start run.`;
 };
 $("runStart").onclick = async () => {
-  const mode = $("runMode").value, dryOptional = mode === "ai" || mode === "manual";
+  const mode = $("runMode").value, dryOptional = mode === "manual";
   const dry = $("runDry").value.trim() === "" ? null : Number($("runDry").value);
-  if (dry == null && !dryOptional) { $("runMsg").textContent = "Training runs need the dry weight (weigh the shirt dry first)."; return; }
+  if (dry == null && !dryOptional) { $("runMsg").textContent = "Fixed and AI runs need the dry weight: hang the dry shirt → \"Use current weight\"."; return; }
   if (dry != null && !(dry > 0)) { $("runMsg").textContent = "Dry weight must be a positive number."; return; }
   if (dry != null && curWeight() != null && curWeight() <= dry) { $("runMsg").textContent = "The scale is not heavier than the dry weight — is the shirt wet and hanging?"; return; }
   try {
