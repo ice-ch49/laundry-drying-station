@@ -71,7 +71,7 @@ If a sensor's bit is 0, its value fields are ignored and the gateway sends `null
 
 | Rule | Value |
 |---|---|
-| Node sends | 1 DATA frame per second **[DECIDE]** |
+| Node sends | 1 DATA frame every 2 s |
 | ACK timeout | 200 ms |
 | Retries | 3, with the **same** `seq` and `node_ms` |
 | After 3 failed retries | node keeps the reading in a small buffer and continues with the next `seq` |
