@@ -242,7 +242,11 @@ function aiDecide(run, reading) {
                ? `learning this garment: fixed ${LEARN_PWM} % for the first ${LEARN_MIN} min to measure its drying curve`
                : `still measuring the drying curve (fixed ${LEARN_PWM} %)` };
   }
-  const water = reading.weight_g - dry;
+  // The fan's air pushes the cloth up, so the scale reads low while it runs. A dry weight weighed
+  // with the fan off needs that offset added back (an estimated dry weight already includes it).
+  const lv = String(Math.round((reading.pwm_pct ?? 0) / 5) * 5);
+  const wind = measured && reading.fan_on ? (MODEL.wind_offset_g?.[lv] ?? 0) : 0;
+  const water = reading.weight_g + wind - dry;
   const fill = MODEL.feature_fill || {};
   const rh = reading.rh ?? fill.rh, temp = reading.temp_c ?? fill.temp_c;
   const rateAt = (pwm, w) => {                              // the model: drying rate in g/min
