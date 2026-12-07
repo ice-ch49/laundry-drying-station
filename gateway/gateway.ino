@@ -31,6 +31,8 @@
 const int SDA_PIN = 21, SCL_PIN = 22;
 const int UART_RX = 16, UART_TX = 17;
 const int RELAY_PIN = 26, FAN_PWM_PIN = 25, STOP_PIN = 27, WATER_PIN = 34;
+const int TACH_PIN = 33;                        // fan pin 3 (tach), 10k pull-up to 3V3
+volatile uint32_t tachPulses = 0;               // counted by tachISR, read by the sensor task
 
 // ======================= local control settings (as Step 12) =======================
 const bool     RELAY_ACTIVE_HIGH = true;        // jumper on H
@@ -53,6 +55,8 @@ const float    STOP_TARGET_MS = 200.0f;
 const uint32_t STATUS_PRINT_MS = 2000;
 const int      DEFAULT_MANUAL_PCT = 60;
 const int      MIN_DRY_WET_DIFF_MV = 200;
+const bool     REQUIRE_INA = false;             // INA219 unreliable when fan switches -> log it, don't fault on it
+const bool     TACH_ENABLED = true;             // false if the tach wire is not connected
 
 // ======================= cloud settings (from the API spec) =======================
 const char*    DEVICE_ID = "gw-01";
@@ -97,6 +101,7 @@ struct SensorSnapshot {
   bool weightValid; float weightG;
   bool luxValid; float lux;
   bool inaValid; float busV, currentmA;
+  bool rpmValid; float rpm;
   bool waterCal; bool waterWet; int waterMv;
 };
 
@@ -109,8 +114,8 @@ struct StatusMsg {
 // one reading = one Node A packet + Gateway values at that moment
 struct Reading {
   char run[12]; long seq; uint32_t nodeMs; uint32_t gwMs;
-  bool shtOk, wOk, luxOk, inaOk, fanOn, leak;
-  float t, rh, w, lux, v, mA; uint8_t pwm; uint8_t flags;
+  bool shtOk, wOk, luxOk, inaOk, fanOn, leak, rpmOk;
+  float t, rh, w, lux, v, mA, rpm; uint8_t pwm; uint8_t flags;
 };
 
 struct CmdResult { char id[24]; char status[10]; char reason[16]; bool fanOn; int pwmActual; };
@@ -372,6 +377,7 @@ void queueReading(long seq, uint32_t nodeMs) {
   r.t = nodeT; r.rh = nodeRH; r.w = nodeW;
   r.luxOk = localSnap.luxValid; r.lux = localSnap.lux;
   r.inaOk = localSnap.inaValid; r.v = localSnap.busV; r.mA = localSnap.currentmA;
+  r.rpmOk = localSnap.rpmValid; r.rpm = localSnap.rpm;
   r.leak = localSnap.waterWet;
   r.fanOn = relayOn;
   r.pwm = relayOn ? (uint8_t)fanPctOut : 0;      // what the fan is ACTUALLY doing
@@ -449,6 +455,13 @@ void sensorTask(void*) {
       snap.weightValid = haveNode && (nodeFlags & 2);
       snap.tempC = nodeT; snap.rh = nodeRH; snap.weightG = nodeW;
 
+      // fan speed from the tach wire: 2 pulses per revolution -> rpm = pulses * 30000 / ms
+      static uint32_t lastTachMs = 0, lastPulses = 0;
+      uint32_t pulses = tachPulses, tNow = millis();
+      if (lastTachMs && tNow > lastTachMs) snap.rpm = (pulses - lastPulses) * 30000.0f / (tNow - lastTachMs);
+      lastTachMs = tNow; lastPulses = pulses;
+      snap.rpmValid = TACH_ENABLED && lastTachMs;
+
       snap.takenMs = millis();
       localSnap = snap;
       xQueueOverwrite(sensorMbox, &snap);
@@ -509,7 +522,7 @@ uint8_t computeActive(const SensorSnapshot& s, bool haveSnap) {
   }
   if (s.takenMs != lastSnapTaken) {
     lastSnapTaken = s.takenMs;
-    inaInvalidCount = !s.inaValid ? inaInvalidCount + 1 : 0;
+    inaInvalidCount = (REQUIRE_INA && !s.inaValid) ? inaInvalidCount + 1 : 0;
   }
   if (nodeInvalidCount >= INVALID_LIMIT || inaInvalidCount >= INVALID_LIMIT) m |= 1 << F_SENSOR_INVALID;
   return m;
@@ -714,13 +727,25 @@ void controlTask(void*) {
 
 // Stop button ISR: only queue the event (front of queue) with a timestamp
 void IRAM_ATTR stopISR() {
+  static int64_t lastUs = 0;
+  int64_t now = esp_timer_get_time();
+  if (now - lastUs < 50000) return;             // ignore edges within 50 ms: fan noise can't flood the CPU
+  lastUs = now;
   Command c;
   c.type = CMD_STOP; c.src = SRC_BUTTON; c.pct = 0; c.ttlMs = 0;
-  c.t0us = esp_timer_get_time();
+  c.t0us = now;
   c.id[0] = 0; c.origin[0] = 0; c.expired = false;
   xQueueSendToFrontFromISR(cmdQueue, &c, NULL);
 }
 
+// Fan tach ISR: count pulses only. Pulses closer than 2 ms are noise (that would be > 15000 RPM).
+void IRAM_ATTR tachISR() {
+  static int64_t lastUs = 0;
+  int64_t now = esp_timer_get_time();
+  if (now - lastUs < 2000) return;
+  lastUs = now;
+  tachPulses++;
+}
 // =====================================================================
 //                     COMMUNICATION TASK (Wi-Fi + HTTPS)
 // =====================================================================
@@ -903,6 +928,7 @@ bool postReadings() {
     jNum(b, "lux", r.luxOk, r.lux, 0);
     jNum(b, "fan_v", r.inaOk, r.v, 2);
     jNum(b, "fan_ma", r.inaOk, r.mA, 0);
+    jNum(b, "fan_rpm", r.rpmOk, r.rpm, 0);
     b += ",\"fan_on\":"; b += r.fanOn ? "true" : "false";
     b += ",\"pwm_pct\":"; b += String(r.pwm);
     b += ",\"leak\":"; b += r.leak ? "true" : "false";
@@ -1149,6 +1175,7 @@ void setup() {
 
   pinMode(STOP_PIN, INPUT_PULLUP);
   pinMode(WATER_PIN, INPUT);
+  pinMode(TACH_PIN, INPUT_PULLUP);              // external 10k to 3V3 does the real work
 
   prefs.begin("water", true);                   // calibration saved in step 7
   waterDry = prefs.getInt("dry", -1);
@@ -1180,6 +1207,7 @@ void setup() {
   xTaskCreatePinnedToCore(commTask,    "comm",   12288, NULL, 1, NULL, 0);
 
   attachInterrupt(digitalPinToInterrupt(STOP_PIN), stopISR, FALLING);
+  if (TACH_ENABLED) attachInterrupt(digitalPinToInterrupt(TACH_PIN), tachISR, FALLING);
 }
 
 void loop() {
@@ -1200,11 +1228,11 @@ void loop() {
       const SensorSnapshot& s = st.s;
       String stateTxt = st.state == ST_FAULT ? String("FAULT:") + faultName[st.fault] : String(stateName[st.state]);
       const char* net = !wifiUp ? "NO-WIFI" : (cloudLost() ? "NO-REPLY" : "OK");
-      logf("[%s] relay=%s fan=%d%% %s | A:%s T=%s RH=%s W=%s | lux=%s | %sV %smA | water=%s(%dmV) | net:%s buf=%d | active:%s%s%s\n",
+      logf("[%s] relay=%s fan=%d%% %s | A:%s T=%s RH=%s W=%s | lux=%s | %sV %smA %srpm | water=%s(%dmV) | net:%s buf=%d | active:%s%s%s\n",
            stateTxt.c_str(), st.relay ? "ON" : "OFF", st.fanPct, modeName[st.mode],
            s.nodeOnline ? "online" : "TIMEOUT",
            fv(s.shtValid, s.tempC, 1).c_str(), fv(s.shtValid, s.rh, 1).c_str(), fv(s.weightValid, s.weightG, 1).c_str(),
-           fv(s.luxValid, s.lux, 0).c_str(), fv(s.inaValid, s.busV, 2).c_str(), fv(s.inaValid, s.currentmA, 0).c_str(),
+           fv(s.luxValid, s.lux, 0).c_str(), fv(s.inaValid, s.busV, 2).c_str(), fv(s.inaValid, s.currentmA, 0).c_str(), fv(s.rpmValid, s.rpm, 0).c_str(),
            !s.waterCal ? "NOT-CAL" : (s.waterWet ? "WET" : "DRY"), s.waterMv, net, bufCount,
            maskText(st.activeMask).c_str(),
            stalled.length() ? " | STALLED: " : "", stalled.c_str());

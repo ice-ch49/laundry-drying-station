@@ -9,21 +9,64 @@
     --bg: #f5f6f8; --card: #ffffff; --ink: #1d2330; --muted: #6b7280; --line: #e3e6eb;
     --accent: #2f6fde; --good: #1f9d55; --warn: #c27c0e; --bad: #d13b3b; --tint: #eef3fd;
   }
+  :root { --on-accent: #fff; --radius: 10px; --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+          --bg-img: none; --shadow: none; --blur: none; --gap: 16px; --pad: 14px 16px; --value: 22px; --title-ls: .04em; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #12151b; --card: #1b1f27; --ink: #e8ebf0; --muted: #9aa3b2; --line: #2a303b;
+    :root:not([data-theme]), :root[data-theme="auto"] { --bg: #12151b; --card: #1b1f27; --ink: #e8ebf0; --muted: #9aa3b2; --line: #2a303b;
             --accent: #6d9cf0; --good: #3fbf78; --warn: #e0a33b; --bad: #ef6b6b; --tint: #1e2a40; }
   }
+  /* ---- themes (picked in Customize, saved in this browser) ---- */
+  :root[data-theme="dark"] { --bg: #12151b; --card: #1b1f27; --ink: #e8ebf0; --muted: #9aa3b2; --line: #2a303b;
+            --accent: #6d9cf0; --good: #3fbf78; --warn: #e0a33b; --bad: #ef6b6b; --tint: #1e2a40; }
+  :root[data-theme="astro"] { --bg: #060917; --card: rgba(20, 26, 70, .62); --ink: #eef0ff; --muted: #a9b1d9; --line: rgba(124, 140, 255, .28);
+            --accent: #5ce1e6; --on-accent: #06101f; --good: #5ce1a0; --warn: #ffb547; --bad: #ff6b8b; --tint: rgba(92, 225, 230, .12);
+            --radius: 18px; --shadow: 0 0 32px rgba(92, 225, 230, .10); --blur: blur(6px); --title-ls: .16em;
+            --bg-img: radial-gradient(1px 1px at 12% 18%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 72% 12%, #cfe9ff 50%, transparent 51%),
+                      radial-gradient(1.5px 1.5px at 38% 66%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 88% 48%, #bfaeff 50%, transparent 51%),
+                      radial-gradient(1px 1px at 22% 82%, #fff 50%, transparent 51%), radial-gradient(1.5px 1.5px at 58% 34%, #fff 50%, transparent 51%),
+                      radial-gradient(1px 1px at 94% 86%, #cfe9ff 50%, transparent 51%), radial-gradient(1px 1px at 6% 52%, #fff 50%, transparent 51%),
+                      radial-gradient(ellipse 60% 45% at 85% 10%, rgba(123, 92, 255, .30), transparent 70%),
+                      radial-gradient(ellipse 50% 40% at 10% 95%, rgba(46, 197, 211, .20), transparent 70%),
+                      linear-gradient(165deg, #0e1438, #060917 70%); }
+  :root[data-theme="terminal"] { --bg: #050805; --card: #070d08; --ink: #b8ffcb; --muted: #4fae6c; --line: #14361f;
+            --accent: #39ff88; --on-accent: #031207; --good: #39ff88; --warn: #e6ff4f; --bad: #ff5f5f; --tint: #0b2414;
+            --radius: 2px; --font: "JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace; --shadow: 0 0 18px rgba(57, 255, 136, .08);
+            --bg-img: repeating-linear-gradient(0deg, rgba(57, 255, 136, .035) 0 1px, transparent 1px 3px), #050805; }
+  :root[data-theme="synthwave"] { --bg: #1a0b2e; --card: rgba(43, 16, 72, .78); --ink: #fff0fb; --muted: #d7a6e8; --line: rgba(255, 92, 205, .30);
+            --accent: #ff5ccd; --on-accent: #1a0b2e; --good: #4dffd2; --warn: #ffd166; --bad: #ff5370; --tint: rgba(255, 92, 205, .14);
+            --radius: 14px; --shadow: 0 0 28px rgba(255, 92, 205, .14);
+            --bg-img: linear-gradient(180deg, #1a0b2e 0%, #3b0f4f 55%, #ff7b54 140%); }
+  :root[data-theme="mint"] { --bg: #f2f7f4; --card: #ffffff; --ink: #14302a; --muted: #5d7a71; --line: #d6e6de;
+            --accent: #13856b; --good: #1d9a5b; --warn: #b7791f; --bad: #c53030; --tint: #e3f3ec; --radius: 16px;
+            --shadow: 0 2px 10px rgba(20, 48, 42, .06); }
+  :root[data-theme="contrast"] { --bg: #000; --card: #000; --ink: #fff; --muted: #e0e0e0; --line: #fff;
+            --accent: #ffd400; --on-accent: #000; --good: #3dff7a; --warn: #ffd400; --bad: #ff4d4d; --tint: #222; --radius: 4px; }
+  :root[data-theme="paper"] { --bg: #f4f1ea; --card: #faf8f3; --ink: #1e1e1c; --muted: #7a766d; --line: #d9d4c7;
+            --accent: #b4532a; --good: #4f7a4a; --warn: #b07d2b; --bad: #a8382c; --tint: #ece6da; --radius: 0px;
+            --font: "Helvetica Neue", Helvetica, Arial, sans-serif; --title-ls: .18em; }
+  :root[data-density="compact"] { --gap: 8px; --pad: 8px 12px; --value: 18px; }
+  :root[data-density="large"] { --gap: 22px; --pad: 20px 22px; --value: 30px; }
+
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+  body { margin: 0; font: 14px/1.45 var(--font); background: var(--bg-img), var(--bg); background-attachment: fixed; color: var(--ink); min-height: 100vh; }
+  :root[data-theme="terminal"] body { background: var(--bg-img); }
   header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
-           padding: 16px 20px; border-bottom: 1px solid var(--line); background: var(--card); }
+           padding: 16px 20px; border-bottom: 1px solid var(--line); background: var(--card); backdrop-filter: var(--blur); }
   h1 { font-size: 18px; margin: 0; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
-  main { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: var(--title-ls); color: var(--muted); margin: 0 0 10px; }
+  main { max-width: var(--maxw, 1100px); margin: 0 auto; padding: 16px; display: grid; gap: var(--gap);
+         grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); align-items: start; }
+  main > .card { grid-column: span 1; }
+  main > .card.wide { grid-column: 1 / -1; }
+  main > .card.hidden { display: none; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--pad);
+          box-shadow: var(--shadow); backdrop-filter: var(--blur); }
+  :root[data-theme="terminal"] h2::before { content: "> "; color: var(--accent); }
+  :root[data-theme="terminal"] .tile .value, :root[data-theme="astro"] .tile .value { text-shadow: 0 0 12px color-mix(in srgb, var(--accent) 45%, transparent); }
+  .grid { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .tile .label { color: var(--muted); font-size: 12px; }
-  .tile .value { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .value { font-size: var(--value); font-weight: 600; font-variant-numeric: tabular-nums; }
   .tile .sub { color: var(--muted); font-size: 12px; }
   .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
   .ok { background: color-mix(in srgb, var(--good) 15%, transparent); color: var(--good); }
@@ -37,7 +80,7 @@
   button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--card);
            color: var(--ink); cursor: pointer; }
   button:hover { border-color: var(--accent); }
-  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
   button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
   button:disabled { opacity: .5; cursor: not-allowed; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -49,7 +92,32 @@
   canvas { width: 100%; height: 220px; display: block; }
   .muted { color: var(--muted); }
   .msg { min-height: 20px; font-size: 13px; }
+  .tile .value.stall { color: var(--bad); }
+  .tile .value.stall::after { content: " ⚠ no rotation"; font-size: 12px; font-weight: 600; }
   .mismatch { outline: 2px solid var(--warn); outline-offset: 2px; border-radius: 8px; }
+
+  /* ---- Customize drawer ---- */
+  #custPanel { position: fixed; top: 0; right: 0; height: 100vh; width: min(380px, 100vw); z-index: 50; overflow-y: auto;
+               background: var(--card); color: var(--ink); border-left: 1px solid var(--line); padding: 18px; box-shadow: -8px 0 30px rgba(0, 0, 0, .25);
+               transform: translateX(105%); transition: transform .2s ease; backdrop-filter: blur(12px); }
+  #custPanel.open { transform: none; }
+  :root[data-theme="astro"] #custPanel, :root[data-theme="synthwave"] #custPanel { background: color-mix(in srgb, var(--bg) 92%, transparent); }
+  #custPanel h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 18px 0 8px; }
+  .themes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .themes button { display: flex; align-items: center; gap: 8px; justify-content: flex-start; padding: 8px 10px; }
+  .themes button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent); }
+  .swatch { width: 26px; height: 18px; border-radius: 5px; border: 1px solid rgba(128, 128, 128, .4); flex: none; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 6px 12px; }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+  #panelList { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  #panelList li { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); cursor: grab; }
+  #panelList li.dragging { opacity: .4; }
+  #panelList li .name { flex: 1; }
+  #panelList li button { padding: 2px 8px; font-size: 12px; }
+  #panelList li.off .name { color: var(--muted); text-decoration: line-through; }
+  .drag { color: var(--muted); user-select: none; }
+  main.editing > .card { outline: 1px dashed color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 2px; }
 </style>
 </head>
 <body>
@@ -61,11 +129,12 @@
   <div class="row">
     <span id="onlineBadge" class="badge neutral">connecting…</span>
     <span id="leakBadge" class="badge neutral">water —</span>
+    <button id="custBtn" aria-expanded="false" aria-controls="custPanel">🎨 Customize</button>
   </div>
 </header>
 
 <main>
-  <section class="card">
+  <section class="card wide" data-panel="values" data-name="Latest values">
     <h2>Latest values</h2>
     <div class="grid">
       <div class="tile"><div class="label">Weight</div><div class="value" id="v_weight">—</div><div class="sub" id="v_weight_sub">grams</div></div>
@@ -77,18 +146,16 @@
     </div>
   </section>
 
-  <section class="two">
-    <div class="card" id="reqCard">
-      <h2>Requested (last command sent)</h2>
-      <div class="kv" id="reqKv"><div>Command</div><div>none</div></div>
-    </div>
-    <div class="card" id="confCard">
-      <h2>Confirmed by gateway</h2>
-      <div class="kv" id="confKv"><div>Ack</div><div>none yet</div></div>
-    </div>
+  <section class="card" id="reqCard" data-panel="requested" data-name="Requested command">
+    <h2>Requested (last command sent)</h2>
+    <div class="kv" id="reqKv"><div>Command</div><div>none</div></div>
+  </section>
+  <section class="card" id="confCard" data-panel="confirmed" data-name="Confirmed by gateway">
+    <h2>Confirmed by gateway</h2>
+    <div class="kv" id="confKv"><div>Ack</div><div>none yet</div></div>
   </section>
 
-  <section class="card">
+  <section class="card wide" data-panel="control" data-name="Fan control">
     <h2>Fan control</h2>
     <div class="row" style="margin-bottom:10px">
       <button class="primary" data-cmd="start">Start</button>
@@ -114,7 +181,7 @@
     <div class="muted" style="font-size:12px">Commands expire after 30 s. The gateway may refuse a command for safety (leak, stop button, sensor fault); that shows under "Confirmed".</div>
   </section>
 
-  <section class="card" id="runCard">
+  <section class="card wide" id="runCard" data-panel="run" data-name="Drying run">
     <h2>Drying run</h2>
     <div id="runIdle">
       <div class="muted" style="margin-bottom:8px"><b>Training (Fixed):</b> 1) Hang the <b>dry</b> shirt → "Use current weight". 2) Wet it and hang it again. 3) Start run.<br><b>AI:</b> just hang the wet shirt and Start run. Dry weight is optional: the system measures the drying curve first, then estimates it.</div>
@@ -159,7 +226,7 @@
       <tbody id="runsBody"><tr><td colspan="8" class="muted">—</td></tr></tbody></table>
   </section>
 
-  <section class="card">
+  <section class="card wide" data-panel="chart" data-name="Weight + humidity chart">
     <h2>Weight and humidity (last 120 readings)</h2>
     <canvas id="chart" width="1000" height="220" role="img" aria-label="Weight and humidity over time"></canvas>
     <div class="row muted" style="font-size:12px;margin-top:6px">
@@ -167,20 +234,18 @@
     </div>
   </section>
 
-  <section class="two">
-    <div class="card">
-      <h2>Command log</h2>
-      <table><thead><tr><th>Time</th><th>ID</th><th>Command</th><th>Source</th><th>Gateway</th></tr></thead>
-        <tbody id="logBody"><tr><td colspan="5" class="muted">—</td></tr></tbody></table>
-    </div>
-    <div class="card">
-      <h2>Events</h2>
-      <table><thead><tr><th>Time</th><th>Type</th><th>Detail</th></tr></thead>
-        <tbody id="evBody"><tr><td colspan="3" class="muted">—</td></tr></tbody></table>
-    </div>
+  <section class="card" data-panel="log" data-name="Command log">
+    <h2>Command log</h2>
+    <table><thead><tr><th>Time</th><th>ID</th><th>Command</th><th>Source</th><th>Gateway</th></tr></thead>
+      <tbody id="logBody"><tr><td colspan="5" class="muted">—</td></tr></tbody></table>
+  </section>
+  <section class="card" data-panel="events" data-name="Events">
+    <h2>Events</h2>
+    <table><thead><tr><th>Time</th><th>Type</th><th>Detail</th></tr></thead>
+      <tbody id="evBody"><tr><td colspan="3" class="muted">—</td></tr></tbody></table>
   </section>
 
-  <section class="card">
+  <section class="card wide" data-panel="email" data-name="Email alerts">
     <h2>Email alerts</h2>
     <div class="row" style="margin-bottom:8px">
       <span class="muted">Leak, Stop button, sensor fault, gateway restart / offline / back online, and "laundry is dry" send an email.</span>
@@ -191,6 +256,34 @@
       <tbody id="notifBody"><tr><td colspan="3" class="muted">—</td></tr></tbody></table>
   </section>
 </main>
+
+<aside id="custPanel" aria-label="Customize dashboard" aria-hidden="true">
+  <div class="row" style="justify-content:space-between">
+    <b style="font-size:16px">Customize</b>
+    <button id="custClose" aria-label="Close">✕</button>
+  </div>
+  <h3>Theme</h3>
+  <div class="themes" id="themeList"></div>
+  <h3>Accent colour</h3>
+  <div class="row"><input type="color" id="accentPick" aria-label="Accent colour"><button id="accentReset">Theme default</button></div>
+  <h3>Density</h3>
+  <div class="seg" id="densitySeg">
+    <button data-v="compact">Compact</button><button data-v="normal">Normal</button><button data-v="large">Large</button>
+  </div>
+  <h3>Columns</h3>
+  <div class="seg" id="colsSeg">
+    <button data-v="1">1</button><button data-v="2">2</button><button data-v="3">3</button>
+  </div>
+  <div class="row" style="margin-top:8px"><label><input type="checkbox" id="wideToggle"> Full-width page</label></div>
+  <h3>Panels</h3>
+  <div class="muted" style="font-size:12px;margin-bottom:6px">Drag to reorder (or use ↑ ↓). ☐ hides a panel; ↔ makes it full width.</div>
+  <ul id="panelList"></ul>
+  <div class="row" style="margin-top:16px">
+    <button id="custReset">Reset layout + theme</button>
+    <button id="custExport" title="Copy these settings as text">Copy settings</button>
+  </div>
+  <div class="msg muted" id="custMsg"></div>
+</aside>
 
 <script>
 const DEVICE = "gw-01";
@@ -261,7 +354,10 @@ async function refreshStatus() {
     // Fan power from the official ARCTIC P12 PRO curve (12 V) instead of the noisy INA219 voltage
     const fanW = fanWatts(L.fan_on, L.pwm_pct);
     $("v_fan").textContent = fanW == null ? "—" : `${fmt(fanW, 2)} W`;
-    $("v_fan_sub").textContent = fanW == null ? "ARCTIC datasheet" : L.fan_on ? `datasheet @ ${fmt(L.pwm_pct, 0)} % PWM` : "fan off";
+    const rpm = L.fan_rpm == null ? "" : ` · ${fmt(L.fan_rpm, 0)} RPM`;
+    $("v_fan_sub").textContent = (fanW == null ? "ARCTIC datasheet" : L.fan_on ? `datasheet @ ${fmt(L.pwm_pct, 0)} % PWM` : "fan off") + rpm;
+    // fan stall warning: powered for a while but the tach sees no rotation
+    $("v_fan").classList.toggle("stall", L.fan_on === true && L.pwm_pct > 0 && L.fan_rpm === 0);
     const f = L.flags ?? 0;
     $("v_flags").innerHTML = L.flags == null ? "—" :
       `SHT31 ${f & 1 ? "✓" : "✗"} · HX711 ${f & 2 ? "✓" : "✗"}`;
@@ -286,7 +382,8 @@ async function refreshStatus() {
     const a = s.requested_ack || s.confirmed;
     const isCurrent = !!s.requested_ack;
     const fanNow = g.fan_on == null ? "—" : g.fan_on ? `ON at ${fmt(g.pwm_pct, 0)} % PWM` : "OFF";
-    const rows = [["Fan now", `<b>${fanNow}</b> <span class="muted">(from latest reading, no tach)</span>`]];
+    const rpmTxt = g.fan_rpm == null ? "no tach reading" : `${fmt(g.fan_rpm, 0)} RPM measured`;
+    const rows = [["Fan now", `<b>${fanNow}</b> <span class="muted">(${rpmTxt})</span>`]];
     if (!a) {
       rows.push(["Ack", r ? `<span class="badge warn">waiting for gateway…</span>` : "none yet"]);
     } else {
@@ -366,7 +463,7 @@ async function refreshSlow() {
         + `<td>${x.ok ? `<span class="badge ok">sent</span>` : `<span class="badge bad">failed</span> <span class="muted">${esc(x.error || x.status || "")}</span>`}</td></tr>`).join("")
         : `<tr><td colspan="3" class="muted">no alerts yet</td></tr>`;
     }).catch(() => {});
-    drawChart(rows);
+    lastChartRows = rows; drawChart(rows);
     const ws = [...rows].sort((a, b) => new Date(b.ts) - new Date(a.ts)).map(r => r.weight_g).filter(w => w != null).slice(0, 15);
     if (ws.length) { ws.sort((a, b) => a - b); const h = ws.length >> 1; smoothWeight = ws.length % 2 ? ws[h] : (ws[h - 1] + ws[h]) / 2; }
     $("logBody").innerHTML = log.length ? log.map(c => {
@@ -522,6 +619,127 @@ setInterval(refreshRunsTable, 15000);
 setInterval(refreshStatus, 1000);
 setInterval(refreshSlow, 2000);
 window.addEventListener("resize", refreshSlow);
+
+// ===================== Customize: themes + layout (saved in this browser only) =====================
+let lastChartRows = [];
+const THEMES = [
+  { id: "auto",      name: "Auto",          sw: "linear-gradient(90deg,#f5f6f8 50%,#12151b 50%)" },
+  { id: "light",     name: "Light",         sw: "#f5f6f8" },
+  { id: "dark",      name: "Dark",          sw: "#1b1f27" },
+  { id: "astro",     name: "Astro",         sw: "radial-gradient(circle at 70% 30%,#7b5cff,#060917 70%)" },
+  { id: "terminal",  name: "Terminal",      sw: "linear-gradient(90deg,#050805 60%,#39ff88 60%)" },
+  { id: "synthwave", name: "Synthwave",     sw: "linear-gradient(180deg,#1a0b2e,#ff5ccd 140%)" },
+  { id: "mint",      name: "Mint",          sw: "#13856b" },
+  { id: "paper",     name: "Paper (minimal)", sw: "linear-gradient(90deg,#f4f1ea 70%,#b4532a 70%)" },
+  { id: "contrast",  name: "High contrast", sw: "linear-gradient(90deg,#000 60%,#ffd400 60%)" },
+];
+const PANEL_DEFAULT = () => [...document.querySelectorAll("main > [data-panel]")].map(el =>
+  ({ id: el.dataset.panel, show: true, wide: el.classList.contains("wide") }));
+const DEFAULT_LAYOUT = PANEL_DEFAULT();
+const LKEY = "dashLayout.v1";
+let layout = loadLayout();
+
+function loadLayout() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(LKEY) || "null"); } catch (e) {}
+  const base = { theme: "auto", accent: "", density: "normal", cols: 2, fullWidth: false, panels: DEFAULT_LAYOUT };
+  if (!saved || typeof saved !== "object") return structuredClone(base);
+  const known = new Set(DEFAULT_LAYOUT.map(p => p.id));
+  const panels = (Array.isArray(saved.panels) ? saved.panels : []).filter(p => p && known.has(p.id))
+    .map(p => ({ id: p.id, show: p.show !== false, wide: !!p.wide }));
+  for (const d of DEFAULT_LAYOUT) if (!panels.some(p => p.id === d.id)) panels.push({ ...d });   // panels added later show up
+  return {
+    theme: THEMES.some(t => t.id === saved.theme) ? saved.theme : "auto",
+    accent: /^#[0-9a-f]{6}$/i.test(saved.accent || "") ? saved.accent : "",
+    density: ["compact", "normal", "large"].includes(saved.density) ? saved.density : "normal",
+    cols: [1, 2, 3].includes(saved.cols) ? saved.cols : 2,
+    fullWidth: !!saved.fullWidth, panels,
+  };
+}
+function saveLayout() { try { localStorage.setItem(LKEY, JSON.stringify(layout)); } catch (e) {} }
+
+function applyLayout() {
+  const root = document.documentElement;
+  if (layout.theme === "auto") root.removeAttribute("data-theme"); else root.dataset.theme = layout.theme;
+  root.dataset.density = layout.density;
+  root.style.setProperty("--cols", layout.cols);
+  root.style.setProperty("--maxw", layout.fullWidth ? "100%" : (layout.cols === 3 ? "1400px" : "1100px"));
+  if (layout.accent) root.style.setProperty("--accent", layout.accent); else root.style.removeProperty("--accent");
+  const main = document.querySelector("main");
+  for (const p of layout.panels) {
+    const el = main.querySelector(`[data-panel="${p.id}"]`);
+    if (!el) continue;
+    el.classList.toggle("hidden", !p.show);
+    el.classList.toggle("wide", p.wide);
+    main.appendChild(el);                       // DOM order = layout order
+  }
+  drawChart(lastChartRows);                     // chart colours follow the theme
+  renderCustomizer();
+}
+
+function renderCustomizer() {
+  $("themeList").innerHTML = THEMES.map(t =>
+    `<button data-theme-id="${t.id}" aria-pressed="${layout.theme === t.id}"><span class="swatch" style="background:${t.sw}"></span>${t.name}</button>`).join("");
+  for (const [seg, val] of [["densitySeg", layout.density], ["colsSeg", String(layout.cols)]])
+    $(seg).querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === val));
+  $("wideToggle").checked = layout.fullWidth;
+  const cur = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+  if (/^#[0-9a-f]{6}$/i.test(cur)) $("accentPick").value = cur;
+  const names = Object.fromEntries([...document.querySelectorAll("[data-panel]")].map(el => [el.dataset.panel, el.dataset.name]));
+  $("panelList").innerHTML = layout.panels.map((p, i) =>
+    `<li draggable="true" data-i="${i}" class="${p.show ? "" : "off"}">
+       <span class="drag" aria-hidden="true">⠿</span>
+       <input type="checkbox" data-act="show" ${p.show ? "checked" : ""} aria-label="Show ${esc(names[p.id])}">
+       <span class="name">${esc(names[p.id] || p.id)}</span>
+       <button data-act="wide" aria-pressed="${p.wide}" title="Full width">↔</button>
+       <button data-act="up" ${i === 0 ? "disabled" : ""} aria-label="Move up">↑</button>
+       <button data-act="down" ${i === layout.panels.length - 1 ? "disabled" : ""} aria-label="Move down">↓</button>
+     </li>`).join("");
+}
+function update(fn) { fn(); saveLayout(); applyLayout(); }
+function movePanel(from, to) {
+  if (to < 0 || to >= layout.panels.length || from === to) return;
+  const [p] = layout.panels.splice(from, 1); layout.panels.splice(to, 0, p);
+}
+
+function openCust(open) {
+  $("custPanel").classList.toggle("open", open);
+  $("custPanel").setAttribute("aria-hidden", !open);
+  $("custBtn").setAttribute("aria-expanded", open);
+  document.querySelector("main").classList.toggle("editing", open);
+}
+$("custBtn").onclick = () => openCust(!$("custPanel").classList.contains("open"));
+$("custClose").onclick = () => openCust(false);
+document.addEventListener("keydown", e => { if (e.key === "Escape") openCust(false); });
+$("themeList").onclick = e => { const b = e.target.closest("[data-theme-id]"); if (b) update(() => { layout.theme = b.dataset.themeId; layout.accent = ""; }); };
+$("densitySeg").onclick = e => { const b = e.target.closest("button"); if (b) update(() => layout.density = b.dataset.v); };
+$("colsSeg").onclick = e => { const b = e.target.closest("button"); if (b) update(() => layout.cols = Number(b.dataset.v)); };
+$("wideToggle").onchange = e => update(() => layout.fullWidth = e.target.checked);
+$("accentPick").oninput = e => update(() => layout.accent = e.target.value);
+$("accentReset").onclick = () => update(() => layout.accent = "");
+$("custReset").onclick = () => { try { localStorage.removeItem(LKEY); } catch (e) {} layout = loadLayout(); layout.panels = structuredClone(DEFAULT_LAYOUT); saveLayout(); applyLayout(); $("custMsg").textContent = "Back to the default layout."; };
+$("custExport").onclick = async () => {
+  try { await navigator.clipboard.writeText(JSON.stringify(layout)); $("custMsg").textContent = "Settings copied."; }
+  catch (e) { $("custMsg").textContent = "Copy not allowed here."; }
+};
+$("panelList").addEventListener("click", e => {
+  const li = e.target.closest("li"), act = e.target.dataset.act; if (!li || !act) return;
+  const i = Number(li.dataset.i);
+  if (act === "show") update(() => layout.panels[i].show = e.target.checked);
+  if (act === "wide") update(() => layout.panels[i].wide = !layout.panels[i].wide);
+  if (act === "up") update(() => movePanel(i, i - 1));
+  if (act === "down") update(() => movePanel(i, i + 1));
+});
+let dragFrom = null;
+$("panelList").addEventListener("dragstart", e => { const li = e.target.closest("li"); if (!li) return; dragFrom = Number(li.dataset.i); li.classList.add("dragging"); });
+$("panelList").addEventListener("dragend", e => { e.target.closest("li")?.classList.remove("dragging"); });
+$("panelList").addEventListener("dragover", e => e.preventDefault());
+$("panelList").addEventListener("drop", e => {
+  e.preventDefault(); const li = e.target.closest("li"); if (!li || dragFrom == null) return;
+  const to = Number(li.dataset.i); const from = dragFrom; dragFrom = null; update(() => movePanel(from, to));
+});
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => drawChart(lastChartRows));
+applyLayout();
 </script>
 </body>
 </html>

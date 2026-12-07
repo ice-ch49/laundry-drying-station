@@ -480,7 +480,7 @@ app.post("/api/readings", needDevice, needDb, async (req, res) => {
       received_at: now,
       weight_g: num(r.weight_g) == null ? null : +(num(r.weight_g) * WEIGHT_SCALE).toFixed(1),
       weight_raw_g: num(r.weight_g), temp_c: num(r.temp_c), rh: num(r.rh),
-      lux: num(r.lux), fan_v: num(r.fan_v), fan_ma: num(r.fan_ma),
+      lux: num(r.lux), fan_v: num(r.fan_v), fan_ma: num(r.fan_ma), fan_rpm: num(r.fan_rpm),
       fan_on: bool(r.fan_on), pwm_pct: num(r.pwm_pct),
       fan_level: typeof r.fan_level === "string" ? r.fan_level : null,   // older gateway / simulator
       leak: bool(r.leak),
@@ -605,7 +605,7 @@ app.get("/api/readings", needDb, async (req, res) => {
 });
 
 // GET /api/status?device_id=gw-01
-// { latest, requested, confirmed, gateway:{ online, last_seen, seconds_ago, fan_on, pwm_pct } }
+// { latest, requested, confirmed, gateway:{ online, last_seen, seconds_ago, fan_on, pwm_pct, fan_rpm } }
 app.get("/api/status", needDb, async (req, res) => {
   const device_id = req.query.device_id || "gw-01";
   const [latest, cmdDoc, confirmed, dev] = await Promise.all([
@@ -626,6 +626,7 @@ app.get("/api/status", needDb, async (req, res) => {
       online: secondsAgo !== null && secondsAgo <= ONLINE_AFTER_S,
       last_seen: lastSeen, seconds_ago: secondsAgo,
       fan_on: latest?.fan_on ?? null, pwm_pct: latest?.pwm_pct ?? null,   // what the fan is ACTUALLY doing
+      fan_rpm: latest?.fan_rpm ?? null,                                   // measured by the tach wire, if connected
     },
   });
 });
@@ -723,7 +724,7 @@ app.get("/api/runs/active", needDb, async (req, res) => {
 
 // GET /api/runs/<run_id>/readings.csv   → one run's readings, ready for AI training
 app.get("/api/runs/:run_id/readings.csv", needDb, async (req, res) => {
-  const cols = ["ts", "seq", "weight_g", "temp_c", "rh", "lux", "fan_v", "fan_ma", "fan_on", "pwm_pct", "leak", "flags"];
+  const cols = ["ts", "seq", "weight_g", "temp_c", "rh", "lux", "fan_v", "fan_ma", "fan_rpm", "fan_on", "pwm_pct", "leak", "flags"];
   const rows = await db.collection("readings").find({ run_id: req.params.run_id }, { projection: { _id: 0 } })
     .sort({ ts: 1, node_ms: 1 }).toArray();
   const cell = v => (v == null ? "" : v instanceof Date ? v.toISOString() : String(v).replace(/[",\n]/g, " "));
