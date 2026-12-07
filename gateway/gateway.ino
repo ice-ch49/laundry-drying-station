@@ -56,7 +56,7 @@ const uint32_t STATUS_PRINT_MS = 2000;
 const int      DEFAULT_MANUAL_PCT = 60;
 const int      MIN_DRY_WET_DIFF_MV = 200;
 const bool     REQUIRE_INA = false;             // INA219 unreliable when fan switches -> log it, don't fault on it
-const bool     TACH_ENABLED = true;             // false if the tach wire is not connected
+const bool     TACH_ENABLED = false;            // off: the tach line picks up fan noise -> interrupt storm / watchdog resets
 
 // ======================= cloud settings (from the API spec) =======================
 const char*    DEVICE_ID = "gw-01";
@@ -459,6 +459,7 @@ void sensorTask(void*) {
       static uint32_t lastTachMs = 0, lastPulses = 0;
       uint32_t pulses = tachPulses, tNow = millis();
       if (lastTachMs && tNow > lastTachMs) snap.rpm = (pulses - lastPulses) * 30000.0f / (tNow - lastTachMs);
+      if (!relayOn) snap.rpm = 0;                // fan has no power: anything counted is noise
       lastTachMs = tNow; lastPulses = pulses;
       snap.rpmValid = TACH_ENABLED && lastTachMs;
 
@@ -738,11 +739,12 @@ void IRAM_ATTR stopISR() {
   xQueueSendToFrontFromISR(cmdQueue, &c, NULL);
 }
 
-// Fan tach ISR: count pulses only. Pulses closer than 2 ms are noise (that would be > 15000 RPM).
+// Fan tach ISR (only attached when TACH_ENABLED): count pulses only. The P12 PRO tops out near 3000 RPM
+// = 100 pulses/s (one every 10 ms), so an edge sooner than 5 ms after the last one is noise.
 void IRAM_ATTR tachISR() {
   static int64_t lastUs = 0;
   int64_t now = esp_timer_get_time();
-  if (now - lastUs < 2000) return;
+  if (now - lastUs < 5000) return;
   lastUs = now;
   tachPulses++;
 }
@@ -1175,7 +1177,7 @@ void setup() {
 
   pinMode(STOP_PIN, INPUT_PULLUP);
   pinMode(WATER_PIN, INPUT);
-  pinMode(TACH_PIN, INPUT_PULLUP);              // external 10k to 3V3 does the real work
+  if (TACH_ENABLED) pinMode(TACH_PIN, INPUT_PULLUP);   // external 10k to 3V3 does the real work
 
   prefs.begin("water", true);                   // calibration saved in step 7
   waterDry = prefs.getInt("dry", -1);
