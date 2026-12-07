@@ -6,6 +6,7 @@
 //                 (Render's free plan blocks SMTP ports, so no SMTP). OFFLINE_ALERT_S (default 120).
 //   WEIGHT_SCALE (optional, default 1) — multiplies every weight from the gateway (load cell calibration
 //                 fix in the cloud: real grams ÷ shown grams). The raw value is kept as weight_raw_g.
+//                 The dashboard's "Zero scale" button then subtracts a tare (devices.weight_zero_g).
 //   AI_LEARN_MIN (optional, default 15) — AI runs without a dry weight: minutes at a fixed speed
 //                 to measure the garment's drying curve before the AI takes over
 const dns = require("dns");
@@ -376,6 +377,17 @@ async function issueCommand({ device_id, action, pwm_pct = null, source = "manua
 const activeRun = deviceId => db.collection("runs").findOne({ device_id: deviceId, active: true }, { projection: { _id: 0 } });
 
 // Median of the last 15 readings (~30 s): one glitched HX711 sample can't become the start/end weight
+// ---- scale zero (tare from the dashboard) ----
+// grams subtracted after WEIGHT_SCALE; set by POST /api/scale/zero, kept in devices.weight_zero_g
+const zeroCache = new Map();
+async function weightZero(deviceId) {
+  if (!zeroCache.has(deviceId)) {
+    const d = await db.collection("devices").findOne({ device_id: deviceId }, { projection: { _id: 0, weight_zero_g: 1 } });
+    zeroCache.set(deviceId, num(d?.weight_zero_g) ?? 0);
+  }
+  return zeroCache.get(deviceId);
+}
+
 async function latestWeight(deviceId) {
   const rows = await db.collection("readings").find({ device_id: deviceId, weight_g: { $ne: null } },
     { projection: { _id: 0, weight_g: 1 } }).sort({ received_at: -1, node_ms: -1 }).limit(15).toArray();
@@ -468,6 +480,7 @@ app.post("/api/readings", needDevice, needDb, async (req, res) => {
 
   const now = new Date();
   const run = await activeRun(device_id);                 // readings during a run get its run_id
+  const zero = await weightZero(device_id);                // dashboard tare
   const docs = [];
   let rejected = 0;
   for (const r of readings) {
@@ -478,8 +491,8 @@ app.post("/api/readings", needDevice, needDb, async (req, res) => {
       seq: r.seq, node_ms: r.node_ms,
       ts: num(r.gw_epoch_ms) ? new Date(r.gw_epoch_ms) : now,
       received_at: now,
-      weight_g: num(r.weight_g) == null ? null : +(num(r.weight_g) * WEIGHT_SCALE).toFixed(1),
-      weight_raw_g: num(r.weight_g), temp_c: num(r.temp_c), rh: num(r.rh),
+      weight_g: num(r.weight_g) == null ? null : +(num(r.weight_g) * WEIGHT_SCALE - zero).toFixed(1),
+      weight_raw_g: num(r.weight_g), weight_zero_g: zero, temp_c: num(r.temp_c), rh: num(r.rh),
       lux: num(r.lux), fan_v: num(r.fan_v), fan_ma: num(r.fan_ma), fan_rpm: num(r.fan_rpm),
       fan_on: bool(r.fan_on), pwm_pct: num(r.pwm_pct),
       fan_level: typeof r.fan_level === "string" ? r.fan_level : null,   // older gateway / simulator
@@ -542,6 +555,33 @@ app.post("/api/events", needDevice, needDb, async (req, res) => {
   await db.collection("events").insertOne({ device_id, type: type.slice(0, 40), detail, ts: new Date() });
   res.json({ ok: true });
   notify(device_id, type, detail);                        // email for leak / stop / fault / restart … (after replying)
+});
+
+// POST /api/scale/zero   (x-dashboard-key)  { device_id, reset?:true }
+// Tare from the dashboard: the current median weight becomes 0 g (no USB / Serial needed on Board A).
+// Refused during a run, because it would shift that run's weights. reset:true removes the zero.
+app.post("/api/scale/zero", needCommander, needDb, async (req, res) => {
+  const device_id = typeof req.body?.device_id === "string" ? req.body.device_id : "gw-01";
+  if (await activeRun(device_id)) {
+    return res.status(409).json({ ok: false, error: "Stop the run first: zeroing during a run would shift its weights." });
+  }
+  let zero = 0;
+  if (!req.body?.reset) {
+    const since = new Date(Date.now() - 60000);
+    const rows = await db.collection("readings").find(
+      { device_id, weight_raw_g: { $ne: null }, received_at: { $gte: since } },
+      { projection: { _id: 0, weight_raw_g: 1 } }).sort({ received_at: -1, node_ms: -1 }).limit(15).toArray();
+    if (rows.length < 5) {
+      return res.status(409).json({ ok: false, error: "Not enough fresh weight readings: the gateway must be online for ~30 s." });
+    }
+    const v = rows.map(r => r.weight_raw_g * WEIGHT_SCALE).sort((a, b) => a - b), h = v.length >> 1;
+    zero = +(v.length % 2 ? v[h] : (v[h - 1] + v[h]) / 2).toFixed(1);   // median: one spike can't set the zero
+  }
+  await db.collection("devices").updateOne({ device_id },
+    { $set: { device_id, weight_zero_g: zero, weight_zero_at: new Date() } }, { upsert: true });
+  zeroCache.set(device_id, zero);
+  console.log(`Scale zero for ${device_id}: ${zero} g`);
+  res.json({ ok: true, weight_zero_g: zero });
 });
 
 // POST /api/notify/test   (x-dashboard-key) → sends a test email, for checking the setup (and for the video)

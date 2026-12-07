@@ -188,6 +188,7 @@
       <div class="row" style="margin-bottom:8px">
         <input id="runGarment" placeholder="Garment (e.g. cotton T-shirt)" style="min-width:220px" aria-label="Garment">
         <input type="number" id="runDry" min="1" step="0.1" placeholder="Dry weight g" style="width:130px" aria-label="Dry weight in grams">
+        <button id="zeroScale" title="Empty hanger → this weight becomes 0 g">Zero scale</button>
         <button id="useWeight">Use current weight</button>
         <select id="runMode" aria-label="Run mode">
           <option value="fixed-50">Fixed 50 %</option>
@@ -575,6 +576,14 @@ $("runMode").onchange = () => {
   if (ai) loadModelInfo();
 };
 
+$("zeroScale").onclick = async () => {
+  if (activeRun) { $("runMsg").textContent = "Stop the run first: zeroing during a run would shift its weights."; return; }
+  if (!confirm("Take everything off except the empty hanger and clips, wait until it is still, then press OK.\nThe current weight becomes 0 g.")) return;
+  try {
+    const j = await postKey("/api/scale/zero", { device_id: DEVICE });
+    $("runMsg").textContent = `Scale zeroed (${fmt(j.weight_zero_g, 1)} g is now 0 g). The weight settles to 0 within ~30 s.`;
+  } catch (e) { $("runMsg").textContent = e.message; }
+};
 $("useWeight").onclick = () => {
   const w = curWeight();
   if (w == null) { $("runMsg").textContent = "No weight reading yet."; return; }
