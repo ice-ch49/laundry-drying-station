@@ -25,36 +25,21 @@ Items marked **[DECIDE]** must be agreed in the spec call.
 | Ground | Node GND ↔ Gateway GND (**required**) · do **not** join the two 3V3 rails |
 | Format | 115200 baud, 8N1 |
 
-### 1.2 Frame layout (binary, little-endian)
+### 1.2 Frames (ASCII, one per line)
 
-```
-| 0xAA | LEN | PAYLOAD (LEN bytes) | CRC16 (2 bytes) |
-```
+`$<body>*CS\n` — CS = XOR of every character between `$` and `*`, two hex digits.
+A frame with a bad format or checksum is dropped; the node resends.
 
-- `LEN` = number of payload bytes.
-- `CRC16` = CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflection, no final XOR), computed over `LEN` + `PAYLOAD`, sent low byte first.
-- A frame with a bad CRC or bad length is dropped silently (the node will retry).
+| Frame | Direction | Body |
+|---|---|---|
+| HELLO | node → gateway | `H,A,<boot>` |
+| DATA | node → gateway | `D,A,<boot>,<seq>,<uptime_ms>,<temp_C>,<rh_%>,<weight_g>,<flags>` |
+| ACK for HELLO | gateway → node | `K,A,H` |
+| ACK for DATA | gateway → node | `K,A,<seq>` |
 
-**DATA payload (node → gateway), type 0x01, LEN = 17, frame = 21 bytes**
-
-| Offset | Field | Type | Unit / meaning |
-|---|---|---|---|
-| 0 | `node_id` | uint8 | 1 for the first node |
-| 1 | `type` | uint8 | 0x01 = DATA |
-| 2 | `seq` | uint16 | +1 per new DATA frame, wraps at 65535; restarts at 0 after reboot |
-| 4 | `node_ms` | uint32 | `millis()` when the reading was taken |
-| 8 | `weight` | int32 | grams × 10, after hanger tare (5123 = 512.3 g) |
-| 12 | `temp` | int16 | °C × 100 (2841 = 28.41 °C) |
-| 14 | `rh` | uint16 | % × 100 (6120 = 61.20 %) |
-| 16 | `flags` | uint8 | see 1.3 |
-
-**ACK payload (gateway → node), type 0x02, LEN = 4, frame = 8 bytes**
-
-| Offset | Field | Type | Meaning |
-|---|---|---|---|
-| 0 | `node_id` | uint8 | same as the DATA frame |
-| 1 | `type` | uint8 | 0x02 = ACK |
-| 2 | `seq` | uint16 | the `seq` being acknowledged |
+- `boot` = random 16-bit id (4 hex digits) chosen at each start-up, so a restart is not mistaken for lost frames.
+- `seq` starts at 1 and goes up by 1 for each new DATA frame.
+- temp and RH have 2 decimals, weight 1 decimal.
 
 ### 1.3 Status flags
 
@@ -62,24 +47,19 @@ Items marked **[DECIDE]** must be agreed in the spec call.
 |---|---|
 | 0 | SHT31 reading valid |
 | 1 | HX711 reading valid |
-| 2 | Scale has been tared since boot |
-| 3–7 | reserved, send 0 |
 
-If a sensor's bit is 0, its value fields are ignored and the gateway sends `null` to the cloud. A failed reading is **never** sent as 0.
+If a bit is 0, that value is sent as `NA` and the gateway sends `null` to the cloud. A failed reading is never sent as 0.
 
 ### 1.4 Timing, retry, duplicates
 
 | Rule | Value |
 |---|---|
-| Node sends | 1 DATA frame per second **[DECIDE]** |
-| ACK timeout | 200 ms |
-| Retries | 3, with the **same** `seq` and `node_ms` |
-| After 3 failed retries | node keeps the reading in a small buffer and continues with the next `seq` |
-| Gateway on a new `seq` | accept, forward, send ACK |
-| Gateway on a repeated `seq` | **ACK again but do not forward** (the first ACK was lost) |
-| Node reboot detection | `node_ms` smaller than the last one seen → treat as a new boot, accept |
-
----
+| Start-up | HELLO every 1 s until the gateway answers, then DATA starts |
+| Node sends | 1 DATA frame every 2 s |
+| ACK timeout | 300 ms |
+| Tries | up to 3 sends of the same frame (same `seq`) |
+| After 3 tries | counted as lost (`p` shows it); the node moves on to the next `seq` |
+| Gateway on a repeated `seq` | ACK again but store once |
 
 ## 2. Gateway → cloud (HTTPS)
 
